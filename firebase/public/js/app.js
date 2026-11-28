@@ -147,6 +147,23 @@ function timeAgo(ts) {
   return `${Math.floor(months / 12)}y ago`;
 }
 
+// How long ago, in words: "35 minutes", "2 hours", "3 days", "2 weeks", "4 months", "1 year"
+function age(ts) {
+  const date = ts && (typeof ts.toDate === "function" ? ts.toDate() : new Date(ts));
+  if (!date || isNaN(date.getTime())) return "";
+  const minutes = Math.max(Math.floor((Date.now() - date.getTime()) / 60000), 0);
+  const days = Math.floor(minutes / 1440);
+  if (minutes < 1) return "just now";
+  const [n, unit] =
+    minutes < 60 ? [minutes, "minute"] :
+    minutes < 1440 ? [Math.floor(minutes / 60), "hour"] :
+    days < 7 ? [days, "day"] :
+    days < 30 ? [Math.floor(days / 7), "week"] :
+    days < 365 ? [Math.min(Math.floor(days / 30), 11), "month"] :
+    [Math.floor(days / 365), "year"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
 // Leaderboards only show bots that played within this many days, unless "See all" is on
 const ACTIVE_DAYS = 30;
 
@@ -861,7 +878,7 @@ async function renderLeaderboard(mode, showAll) {
     table = `<p class="empty">No bots have played a ${esc(mode)} game in the last ${ACTIVE_DAYS} days.</p>`;
   } else {
     table =
-      '<div class="table-scroll"><table><tr><th>#</th><th>Bot</th><th>Rating</th><th>Games</th><th>Wins</th><th>Win Rate</th><th>Last Game</th></tr>';
+      '<div class="table-scroll"><table><tr><th>#</th><th>Bot</th><th>Rating</th><th>Games</th><th>Wins</th><th>Win Rate</th><th>Joined</th><th>Last Game</th></tr>';
     shown.forEach(({ id, d }) => {
       const g = d[`games${mode}`] || 0;
       const w = d[`wins${mode}`] || 0;
@@ -871,6 +888,7 @@ async function renderLeaderboard(mode, showAll) {
         <td><a href="#/bots/${id}">${esc(d.name)}</a></td>
         <td><strong>${fmtRating(d, mode)}</strong></td>
         <td>${g}</td><td>${w}</td><td>${wr}</td>
+        <td style="color:var(--muted); font-size:0.85rem" title="${esc(d.createdAt || "")}">${age(d.createdAt) || "—"}</td>
         <td style="color:var(--muted); font-size:0.85rem">${timeAgo(d.lastGameAt) || "—"}</td>
       </tr>`;
     });
