@@ -56,7 +56,7 @@ function route() {
     renderHome();
   } else if (parts[0] === "leaderboard" && parts[1]) {
     renderNav(parts[1]);
-    renderLeaderboard(parts[1], parts[2] === "all");
+    renderLeaderboard(parts[1], LEADERBOARD_FILTERS.includes(parts[2]) ? parts[2] : "active");
   } else if (parts[0] === "bots" && parts[1]) {
     renderNav("");
     renderBotDetail(parts[1]);
@@ -170,15 +170,25 @@ function age(ts) {
 
 // Leaderboards only show bots that played within this many days, unless "See all" is on
 const ACTIVE_DAYS = 30;
+// "Recently active" narrows a leaderboard to the bots that played within this many hours
+const RECENT_HOURS = 24;
+// A leaderboard's bots (its address's last part): "active" (the last ACTIVE_DAYS days, at
+// #/leaderboard/<mode>), "recent" (the last RECENT_HOURS hours, /recent) or "all" (/all)
+const LEADERBOARD_FILTERS = ["active", "recent", "all"];
 
 function fmtCount(n) {
   return typeof n === "number" ? n : "—";
 }
 
 function playedRecently(bot) {
+  return playedWithin(bot, ACTIVE_DAYS * 24 * 60 * 60 * 1000);
+}
+
+// Whether the bot's last game was at most this many milliseconds ago
+function playedWithin(bot, ms) {
   if (!bot.lastGameAt) return false;
   const t = new Date(bot.lastGameAt).getTime();
-  return !isNaN(t) && Date.now() - t <= ACTIVE_DAYS * 24 * 60 * 60 * 1000;
+  return !isNaN(t) && Date.now() - t <= ms;
 }
 
 function toggleLabels(svgId, btn, mode) {
@@ -822,7 +832,7 @@ async function renderHome() {
 // Leaderboard
 // ---------------------------------------------------------------------------
 
-async function renderLeaderboard(mode, showAll) {
+async function renderLeaderboard(mode, filter) {
   if (!MODES.includes(mode)) {
     $app.innerHTML = '<p class="empty">Invalid mode</p>';
     return;
@@ -864,22 +874,36 @@ async function renderLeaderboard(mode, showAll) {
 
   const base = `#/leaderboard/${mode}`;
   const ordered = boardOrder(docs, mode);
-  const shown = showAll ? ordered : ordered.filter((b) => playedRecently(b.d));
+  const shown =
+    filter === "all" ? ordered :
+    filter === "recent" ? ordered.filter((b) => playedWithin(b.d, RECENT_HOURS * 60 * 60 * 1000)) :
+    ordered.filter((b) => playedRecently(b.d));
   const fitAt = run.exists ? timeAgo(run.data().computedAt) : "";
   const method = `<p style="color:var(--muted); font-size:0.85rem; margin-bottom:0.75rem">
     Bradley-Terry ratings: fitted to every game among the bots that played in the last ${ACTIVE_DAYS} days,
     each game weighted the same, with the rating's standard error. Bots with fewer than 20 rated games are provisional.
     <a href="#/ratings">How ratings work</a>.${fitAt ? ` Updated ${fitAt}.` : ""}</p>`;
-  const filterBar = showAll
-    ? `<div class="lb-filter">All bots. <a href="${base}">Active only</a></div>`
-    : `<div class="lb-filter">Bots that played in the last ${ACTIVE_DAYS} days. <a href="${base}/all">See all</a></div>`;
+  // "Recently active" switches between the last RECENT_HOURS hours and the last ACTIVE_DAYS days
+  const recent = filter === "recent";
+  const toggle = `<a href="${recent ? base : `${base}/recent`}" class="lb-toggle" role="switch" aria-checked="${recent}"
+      title="Only bots that played in the last ${RECENT_HOURS} hours"><span class="lb-toggle-track"></span>Recently active</a>`;
+  const filterBar = `<div class="lb-filter">
+      <span>${
+        filter === "all" ? "All bots." :
+        recent ? `Bots that played in the last ${RECENT_HOURS} hours.` :
+        `Bots that played in the last ${ACTIVE_DAYS} days.`
+      }</span>
+      <span class="lb-filter-controls">${toggle}${
+        filter === "all" ? `<a href="${base}">Active only</a>` : `<a href="${base}/all">See all</a>`
+      }</span>
+    </div>`;
 
   let table = "";
   if (docs.empty) {
     table =
       '<p class="empty">No bots registered yet. <a href="#/guide">Check the guide</a> to get started!</p>';
   } else if (shown.length === 0) {
-    table = `<p class="empty">No bots have played a ${esc(mode)} game in the last ${ACTIVE_DAYS} days.</p>`;
+    table = `<p class="empty">No bots have played a ${esc(mode)} game in the last ${recent ? `${RECENT_HOURS} hours` : `${ACTIVE_DAYS} days`}.</p>`;
   } else {
     table =
       '<div class="table-scroll"><table><tr><th>#</th><th>Bot</th><th>Rating</th><th>Games</th><th>Wins</th><th>Win Rate</th><th>Joined</th><th>Last Game</th></tr>';
@@ -912,7 +936,7 @@ async function renderLeaderboard(mode, showAll) {
 
   $app.innerHTML = `
     <div class="tabs">
-      ${MODES.map((m) => `<a href="#/leaderboard/${m}${showAll ? "/all" : ""}" class="${mode === m ? "active" : ""}">${MODE_LABELS[m]}</a>`).join("\n      ")}
+      ${MODES.map((m) => `<a href="#/leaderboard/${m}${filter === "active" ? "" : `/${filter}`}" class="${mode === m ? "active" : ""}">${MODE_LABELS[m]}</a>`).join("\n      ")}
     </div>
     ${activeHtml}
     <div class="card">
