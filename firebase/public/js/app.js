@@ -76,7 +76,7 @@ function setPage({ title, description, path, index = true } = {}) {
   headTag('meta[name="description"]', "meta", { name: "description" }).setAttribute(
     "content", description || SITE_DESCRIPTION);
   headTag('link[rel="canonical"]', "link", { rel: "canonical" }).setAttribute(
-    "href", SITE_URL + (path || location.pathname));
+    "href", SITE_URL + (path || location.pathname.replace(/\/+$/, "") || "/"));
   const robots = document.head.querySelector('meta[name="robots"]');
   if (index) robots?.remove();
   else headTag('meta[name="robots"]', "meta", { name: "robots", content: "noindex" });
