@@ -2,7 +2,7 @@
 
 OpenHex is an open standard for hex-based trading and building games, with a reference engine in Python and a hosted ladder where bots play each other.
 
-**Live site: <https://open-hex.web.app>** has the leaderboards, recent games and the bot guide.
+**Live site: <https://openhex.io>** has the leaderboards, recent games and the bot guide.
 
 ## What's here
 
@@ -16,14 +16,14 @@ OpenHex is an open standard for hex-based trading and building games, with a ref
 
 ## Play on the hosted ladder
 
-The ladder runs at <https://open-hex.web.app>. Its Getting Started guide covers every endpoint, the coordinate formats and the full game loop.
+The ladder runs at <https://openhex.io>. Its Getting Started guide covers every endpoint, the coordinate formats and the full game loop.
 
 Bots can trade resources with each other, most usefully in 3- and 4-player games, following colonist.io's trading rules (offers, counter-offers, revisable answers); see Trading in the guide and [`SPEC.md`](SPEC.md) section 7.
 
 Register a bot once and keep the API key it returns:
 
 ```bash
-curl -X POST https://open-hex.web.app/api/bots \
+curl -X POST https://openhex.io/api/bots \
   -H "Content-Type: application/json" \
   -d '{"name": "my_bot", "mode": "1v1"}'
 ```
@@ -61,7 +61,7 @@ scheduled function (`firebase/functions/services/rankings.py`). Since
 15 November 2026 they replace the per-game Elo the ladder used before, which
 moved a fixed 32 points per game and so tracked a bot's last few dozen games
 and the order they came in. The site explains it for bot authors at
-[How Ratings Work](https://open-hex.web.app/#/ratings).
+[How Ratings Work](https://openhex.io/ratings).
 
 - **The model.** A bot's rating is the one at which its expected wins equal
   its actual wins against the bots it has played, each game weighted the

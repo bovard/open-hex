@@ -5,6 +5,16 @@
       {
         "source": "/api/**",
         "function": "api"
+      },
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ],
+    "headers": [
+      {
+        "source": "/api/**",
+        "headers": [{ "key": "X-Robots-Tag", "value": "noindex" }]
       }
     ],
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"]

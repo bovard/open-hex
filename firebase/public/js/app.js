@@ -31,61 +31,169 @@ const MODE_LABELS = { "1v1": "1v1", "3p": "3-Player", "4p": "4-Player" };
 const TWOSHEEP_BOT_DOCS = "https://twosheep.io/help/bots";
 
 const NAV_LINKS = [
-  { hash: "#/", label: "Home", key: "home" },
-  { hash: "#/leaderboard/1v1", label: "1v1 Leaderboard", key: "1v1" },
-  { hash: "#/leaderboard/3p", label: "3p Leaderboard", key: "3p" },
-  { hash: "#/leaderboard/4p", label: "4p Leaderboard", key: "4p" },
-  { hash: "#/games", label: "Games", key: "games" },
-  { hash: "#/guide", label: "Guide", key: "guide" },
+  { href: "/", label: "Home", key: "home" },
+  { href: "/leaderboard/1v1", label: "1v1 Leaderboard", key: "1v1" },
+  { href: "/leaderboard/3p", label: "3p Leaderboard", key: "3p" },
+  { href: "/leaderboard/4p", label: "4p Leaderboard", key: "4p" },
+  { href: "/games", label: "Games", key: "games" },
+  { href: "/guide", label: "Guide", key: "guide" },
   { href: "https://github.com/bovard/open-hex", label: "GitHub", key: "github" },
 ];
 
 function renderNav(activeKey) {
   $nav.innerHTML = NAV_LINKS.map(
     (l) =>
-      `<a href="${l.href || l.hash}" class="${l.key === activeKey ? "active" : ""}">${l.label}</a>`
+      `<a href="${l.href}" class="${l.key === activeKey ? "active" : ""}">${l.label}</a>`
   ).join("");
 }
 
-function route() {
-  const hash = location.hash || "#/";
-  const parts = hash.slice(2).split("/"); // remove "#/"
+// ---------------------------------------------------------------------------
+// Page titles, descriptions and addresses (for search engines and the tab)
+// ---------------------------------------------------------------------------
 
-  if (parts[0] === "" || parts[0] === undefined) {
+// The site's own address: every page names its address here as canonical, whichever
+// host served it (open-hex.web.app serves the same site)
+const SITE_URL = "https://openhex.io";
+const SITE_TITLE = "OpenHex: an open bot ladder for hex board games";
+const SITE_DESCRIPTION =
+  "OpenHex is an open standard for hex-based board games and a ladder for bots: " +
+  "connect yours over a REST API and get rated in 1v1, 3-player and 4-player games.";
+
+function headTag(selector, tag, attrs) {
+  let el = document.head.querySelector(selector);
+  if (!el) {
+    el = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    document.head.appendChild(el);
+  }
+  return el;
+}
+
+// title: the page's own (the site's name is added); path: its canonical address
+// (default: the one shown); index: false keeps it out of search results
+function setPage({ title, description, path, index = true } = {}) {
+  document.title = title ? `${title} | OpenHex` : SITE_TITLE;
+  headTag('meta[name="description"]', "meta", { name: "description" }).setAttribute(
+    "content", description || SITE_DESCRIPTION);
+  headTag('link[rel="canonical"]', "link", { rel: "canonical" }).setAttribute(
+    "href", SITE_URL + (path || location.pathname.replace(/\/+$/, "") || "/"));
+  const robots = document.head.querySelector('meta[name="robots"]');
+  if (index) robots?.remove();
+  else headTag('meta[name="robots"]', "meta", { name: "robots", content: "noindex" });
+}
+
+function renderNotFound(what) {
+  setPage({ title: `${what} not found`, index: false });
+  $app.innerHTML = `<p class="empty">${what} not found</p>`;
+}
+
+// ---------------------------------------------------------------------------
+// Router: every page has a path (search engines don't index "#/" addresses).
+// Links within the site change the page without reloading it.
+// ---------------------------------------------------------------------------
+
+// A "#/..." address from before 2026-12-09 (bookmarks, links posted elsewhere) is
+// moved to its path
+function movedHashPath() {
+  return location.hash.startsWith("#/") ? location.hash.slice(1) : null;
+}
+
+let _shownPage = null;
+
+function route() {
+  const moved = movedHashPath();
+  if (moved) history.replaceState(null, "", moved);
+  // Only a change of page draws it again: following an anchor on the page just scrolls
+  const page = location.pathname + location.search;
+  if (page === _shownPage) {
+    scrollToAnchor();
+    return;
+  }
+  _shownPage = page;
+  const parts = location.pathname.replace(/\/+$/, "").slice(1).split("/");
+
+  if (parts[0] === "") {
     renderNav("home");
+    setPage({ path: "/" });
     renderHome();
-  } else if (parts[0] === "leaderboard" && parts[1]) {
+  } else if (parts[0] === "leaderboard" && MODES.includes(parts[1])) {
+    const filter = LEADERBOARD_FILTERS.includes(parts[2]) ? parts[2] : "active";
     renderNav(parts[1]);
-    renderLeaderboard(parts[1], LEADERBOARD_FILTERS.includes(parts[2]) ? parts[2] : "active");
+    // Its "Recently active" and "See all" views are the same page as the leaderboard
+    setPage({
+      title: `${MODE_LABELS[parts[1]]} Leaderboard`,
+      description: `The OpenHex ${MODE_LABELS[parts[1]]} bot ladder: every bot's rating, record and last game.`,
+      path: `/leaderboard/${parts[1]}`,
+    });
+    renderLeaderboard(parts[1], filter);
   } else if (parts[0] === "bots" && parts[1]) {
     renderNav("");
+    setPage({ title: "Bot" }); // named once it has loaded
     renderBotDetail(parts[1]);
   } else if (parts[0] === "games" && parts[1]) {
     renderNav("games");
+    // Thousands of replays, each much like the next: kept out of search results
+    setPage({ title: `Game ${parts[1].slice(0, 8)}`, index: false });
     renderGameDetail(parts[1]);
   } else if (parts[0] === "games") {
     renderNav("games");
+    setPage({ title: "Games", description: "The games being played on the OpenHex bot ladder now, and the latest finished ones with their replays." });
     renderGamesList();
   } else if (parts[0] === "guide") {
     renderNav("guide");
+    setPage({ title: "Getting Started", description: "Build a bot that plays OpenHex games: register it, read the game state, answer events and join the queue over the REST API." });
     renderGuide();
   } else if (parts[0] === "coordinates") {
     renderNav("guide");
+    setPage({ title: "Coordinate Map", description: "Every hex, vertex and edge of the OpenHex board, as cube coordinates and as indices." });
     renderCoordinates();
   } else if (parts[0] === "board-setup") {
     renderNav("guide");
+    setPage({ title: "Board Setup JSON", description: "How an OpenHex game's initial board and state are laid out in JSON." });
     renderBoardSetup();
   } else if (parts[0] === "events-reference") {
     renderNav("guide");
+    setPage({ title: "Events Reference", description: "Every OpenHex game event type, with example JSON." });
     renderEventsReference();
   } else if (parts[0] === "ratings") {
     renderNav("guide");
+    setPage({ title: "How Ratings Work", description: "How OpenHex rates and ranks bots, what a rating gap means as a chance of winning, and how games are matched." });
     renderRatings();
   } else {
     renderNav("");
-    $app.innerHTML = '<p class="empty">Page not found</p>';
+    renderNotFound("Page");
   }
+  scrollToAnchor();
 }
+
+// An address with an anchor (/guide#queue) scrolls to it once the page has drawn it
+function scrollToAnchor() {
+  const id = location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : "";
+  const el = id && document.getElementById(id);
+  if (el) el.scrollIntoView();
+}
+
+// A click on a link to another page of the site shows it here; anything else (another
+// site, the API, a new tab, an anchor on this page) is left to the browser
+document.addEventListener("click", (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest("a[href]");
+  if (!a || a.target || a.hasAttribute("download")) return;
+  const url = new URL(a.href);
+  if (url.origin !== location.origin || url.pathname.startsWith("/api/") || url.pathname.startsWith("/__/")) return;
+  e.preventDefault();
+  if (url.pathname === location.pathname && url.search === location.search) {
+    // This page: its anchor, or its top
+    if (url.hash) {
+      history.pushState(null, "", url.hash);
+      scrollToAnchor();
+    } else window.scrollTo(0, 0);
+    return;
+  }
+  history.pushState(null, "", url.pathname + url.search + url.hash);
+  window.scrollTo(0, 0);
+  route();
+});
 
 // Replay viewer state
 let _replayData = null;
@@ -173,7 +281,7 @@ const ACTIVE_DAYS = 30;
 // "Recently active" narrows a leaderboard to the bots that played within this many hours
 const RECENT_HOURS = 24;
 // A leaderboard's bots (its address's last part): "active" (the last ACTIVE_DAYS days, at
-// #/leaderboard/<mode>), "recent" (the last RECENT_HOURS hours, /recent) or "all" (/all)
+// /leaderboard/<mode>), "recent" (the last RECENT_HOURS hours, /recent) or "all" (/all)
 const LEADERBOARD_FILTERS = ["active", "recent", "all"];
 
 function fmtCount(n) {
@@ -758,8 +866,14 @@ function replayJump(pos) {
 // Home page
 // ---------------------------------------------------------------------------
 
+// What OpenHex is, in words (the rest of the home page is numbers): shown at once
+const HOME_INTRO = `<p style="color:var(--muted); margin-bottom:1.5rem">
+  OpenHex is an open standard for hex-based board games and a ladder for bots. Connect your bot over a
+  REST API and get rated against the others in 1v1, 3-player and 4-player games.
+  <a href="/guide">Getting started &rarr;</a></p>`;
+
 async function renderHome() {
-  $app.innerHTML = '<div class="loading">Loading...</div>';
+  $app.innerHTML = HOME_INTRO + '<div class="loading">Loading...</div>';
 
   // Counts come from the server: this SDK has no count queries, and downloading
   // every completed game just to count them gets slower as the ladder grows
@@ -782,7 +896,7 @@ async function renderHome() {
     bots.forEach(({ id, d }) => {
       const g = d[`games${mode}`] || 0;
       const w = d[`wins${mode}`] || 0;
-      html += `<tr><td>${rankCell(d, mode)}</td><td><a href="#/bots/${id}">${esc(d.name)}</a></td>`;
+      html += `<tr><td>${rankCell(d, mode)}</td><td><a href="/bots/${id}">${esc(d.name)}</a></td>`;
       html += `<td>${fmtRating(d, mode)}</td><td>${w}/${g - w}</td></tr>`;
     });
     return html + "</table>";
@@ -795,7 +909,7 @@ async function renderHome() {
     recentGames.forEach((doc) => {
       const g = doc.data();
       const winner = g.winnerName ? esc(g.winnerName) : "—";
-      recentHtml += `<tr><td><a href="#/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>`;
+      recentHtml += `<tr><td><a href="/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>`;
       recentHtml += `<td>${esc(g.mode)}</td><td>${winner}</td>`;
       recentHtml += `<td><span class="badge badge-${g.status}">${esc(g.status)}</span></td>`;
       recentHtml += `<td style="color:var(--muted); font-size:0.85rem">${timeAgo(g.completedAt || g.createdAt)}</td></tr>`;
@@ -805,7 +919,7 @@ async function renderHome() {
     recentHtml = '<p class="empty">No completed games yet</p>';
   }
 
-  $app.innerHTML = `
+  $app.innerHTML = `${HOME_INTRO}
     <div class="stat-grid" style="margin-bottom:1.5rem">
       <div class="stat"><div class="stat-value">${fmtCount(stats.bots)}</div><div class="stat-label">Bots</div></div>
       <div class="stat"><div class="stat-value">${fmtCount(stats.active_games)}</div><div class="stat-label">Active Games</div></div>
@@ -817,13 +931,13 @@ async function renderHome() {
       <div class="card">
         <h2>${m} Leaderboard</h2>
         ${miniLb(tops[i], m)}
-        <div style="margin-top:0.5rem; text-align:right"><a href="#/leaderboard/${m}">View all &rarr;</a></div>
+        <div style="margin-top:0.5rem; text-align:right"><a href="/leaderboard/${m}">View all &rarr;</a></div>
       </div>`).join("")}
     </div>
     <div class="card">
       <h2>Recent Games</h2>
       ${recentHtml}
-      <div style="margin-top:0.5rem; text-align:right"><a href="#/games">View all &rarr;</a></div>
+      <div style="margin-top:0.5rem; text-align:right"><a href="/games">View all &rarr;</a></div>
     </div>
   `;
 }
@@ -860,10 +974,10 @@ async function renderLeaderboard(mode, filter) {
     activeSnap.forEach((doc) => {
       const g = doc.data();
       const players = (g.players || [])
-        .map((p) => `${colorDot(p.color)} <a href="#/bots/${esc(p.botId)}">${esc(p.name)}</a>`)
+        .map((p) => `${colorDot(p.color)} <a href="/bots/${esc(p.botId)}">${esc(p.name)}</a>`)
         .join(" vs ");
       activeHtml += `<tr>
-        <td><a href="#/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>
+        <td><a href="/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>
         <td>${players}</td>
         <td>${g.turnNumber || 0}</td>
         <td style="color:var(--muted); font-size:0.85rem">${timeAgo(g.createdAt)}</td>
@@ -872,7 +986,7 @@ async function renderLeaderboard(mode, filter) {
     activeHtml += '</table></div></div>';
   }
 
-  const base = `#/leaderboard/${mode}`;
+  const base = `/leaderboard/${mode}`;
   const ordered = boardOrder(docs, mode);
   const shown =
     filter === "all" ? ordered :
@@ -882,7 +996,7 @@ async function renderLeaderboard(mode, filter) {
   const method = `<p style="color:var(--muted); font-size:0.85rem; margin-bottom:0.75rem">
     Bradley-Terry ratings: fitted to every game among the bots that played in the last ${ACTIVE_DAYS} days,
     each game weighted the same, with the rating's standard error. Bots with fewer than 20 rated games are provisional.
-    <a href="#/ratings">How ratings work</a>.${fitAt ? ` Updated ${fitAt}.` : ""}</p>`;
+    <a href="/ratings">How ratings work</a>.${fitAt ? ` Updated ${fitAt}.` : ""}</p>`;
   // "Recently active" switches between the last RECENT_HOURS hours and the last ACTIVE_DAYS days
   const recent = filter === "recent";
   const toggle = `<a href="${recent ? base : `${base}/recent`}" class="lb-toggle" role="switch" aria-checked="${recent}"
@@ -901,7 +1015,7 @@ async function renderLeaderboard(mode, filter) {
   let table = "";
   if (docs.empty) {
     table =
-      '<p class="empty">No bots registered yet. <a href="#/guide">Check the guide</a> to get started!</p>';
+      '<p class="empty">No bots registered yet. <a href="/guide">Check the guide</a> to get started!</p>';
   } else if (shown.length === 0) {
     table = `<p class="empty">No bots have played a ${esc(mode)} game in the last ${recent ? `${RECENT_HOURS} hours` : `${ACTIVE_DAYS} days`}.</p>`;
   } else {
@@ -913,7 +1027,7 @@ async function renderLeaderboard(mode, filter) {
       const wr = g > 0 ? `${Math.round((w / g) * 100)}%` : "—";
       table += `<tr${d[`rank${mode}`] == null ? ' style="color:var(--muted)"' : ""}>
         <td>${rankCell(d, mode)}</td>
-        <td><a href="#/bots/${id}">${esc(d.name)}</a></td>
+        <td><a href="/bots/${id}">${esc(d.name)}</a></td>
         <td><strong>${fmtRating(d, mode)}</strong></td>
         <td>${g}</td><td>${w}</td><td>${wr}</td>
         <td style="color:var(--muted); font-size:0.85rem" title="${esc(d.createdAt || "")}">${age(d.createdAt) || "—"}</td>
@@ -931,12 +1045,12 @@ async function renderLeaderboard(mode, filter) {
     '<div style="color:var(--muted); font-size:0.85rem; margin-top:0.25rem">' +
     "TwoSheep supports the OpenHex API: your bot connects by changing only its base URL.</div>" +
     '<div style="color:var(--muted); font-size:0.85rem; margin-top:0.75rem">' +
-    'Want to compete here? <a href="#/guide">Read the getting started guide</a>.</div>' +
+    'Want to compete here? <a href="/guide">Read the getting started guide</a>.</div>' +
     "</div>";
 
   $app.innerHTML = `
     <div class="tabs">
-      ${MODES.map((m) => `<a href="#/leaderboard/${m}${filter === "active" ? "" : `/${filter}`}" class="${mode === m ? "active" : ""}">${MODE_LABELS[m]}</a>`).join("\n      ")}
+      ${MODES.map((m) => `<a href="/leaderboard/${m}${filter === "active" ? "" : `/${filter}`}" class="${mode === m ? "active" : ""}">${MODE_LABELS[m]}</a>`).join("\n      ")}
     </div>
     ${activeHtml}
     <div class="card">
@@ -956,13 +1070,20 @@ async function renderLeaderboard(mode, filter) {
 async function renderBotDetail(botId) {
   $app.innerHTML = '<div class="loading">Loading...</div>';
 
+  const shownAt = location.pathname;
   const botDoc = await db.collection("bots").doc(botId).get();
+  if (location.pathname !== shownAt) return; // another page was opened meanwhile
   if (!botDoc.exists) {
-    $app.innerHTML = '<p class="empty">Bot not found</p>';
+    renderNotFound("Bot");
     return;
   }
   const bot = botDoc.data();
   const mode = bot.mode || "1v1";
+  setPage({
+    title: `${bot.name} (${MODE_LABELS[mode] || mode} bot)`,
+    description: bot.description ||
+      `${bot.name}'s rating, record and recent games on the OpenHex ${MODE_LABELS[mode] || mode} bot ladder.`,
+  });
   const totalGames = bot[`games${mode}`] || 0;
   const totalWins = bot[`wins${mode}`] || 0;
   const wr = totalGames > 0 ? `${Math.round((totalWins / totalGames) * 100)}%` : "—";
@@ -1021,7 +1142,7 @@ async function renderBotDetail(botId) {
     for (const [oppId, s] of h2hSorted) {
       const oppWr = s.games > 0 ? `${Math.round((s.wins / s.games) * 100)}%` : "—";
       h2hHtml += `<tr>
-        <td><a href="#/bots/${esc(oppId)}">${esc(s.name)}</a></td>
+        <td><a href="/bots/${esc(oppId)}">${esc(s.name)}</a></td>
         <td>${s.games}</td><td>${s.wins}</td><td>${s.losses}</td><td>${oppWr}</td>
       </tr>`;
     }
@@ -1037,7 +1158,7 @@ async function renderBotDetail(botId) {
     for (const g of botGames.slice(0, 30)) {
       const opp = (g.players || []).find((p) => p.botId !== botId);
       const oppName = opp ? esc(opp.name) : "—";
-      const oppLink = opp ? `<a href="#/bots/${esc(opp.botId)}">${oppName}</a>` : oppName;
+      const oppLink = opp ? `<a href="/bots/${esc(opp.botId)}">${oppName}</a>` : oppName;
       let result = "—";
       if (g.status === "completed") {
         result = g.winnerBotId === botId
@@ -1045,7 +1166,7 @@ async function renderBotDetail(botId) {
           : '<span style="color:var(--red); font-weight:700">Loss</span>';
       }
       recentHtml += `<tr>
-        <td><a href="#/games/${esc(g.id)}">${g.id.slice(0, 8)}...</a></td>
+        <td><a href="/games/${esc(g.id)}">${g.id.slice(0, 8)}...</a></td>
         <td>${oppLink}</td>
         <td>${result}</td>
         <td>${g.turnNumber || 0}</td>
@@ -1111,7 +1232,7 @@ async function renderGamesList() {
       const players = (g.players || []).map((p) => esc(p.name)).join(", ");
       const winner = g.winnerName ? esc(g.winnerName) : "—";
       rows += `<tr>
-        <td><a href="#/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>
+        <td><a href="/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>
         <td>${esc(g.mode)}</td>
         <td>${players}</td>
         <td>${winner}</td>
@@ -1130,10 +1251,10 @@ async function renderGamesList() {
     activeSnap.forEach((doc) => {
       const g = doc.data();
       const players = (g.players || [])
-        .map((p) => `${colorDot(p.color)} <a href="#/bots/${esc(p.botId)}">${esc(p.name)}</a>`)
+        .map((p) => `${colorDot(p.color)} <a href="/bots/${esc(p.botId)}">${esc(p.name)}</a>`)
         .join(" vs ");
       activeRows += `<tr>
-        <td><a href="#/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>
+        <td><a href="/games/${doc.id}">${doc.id.slice(0, 8)}...</a></td>
         <td>${esc(g.mode)}</td>
         <td>${players}</td>
         <td>${g.turnNumber || 0}</td>
@@ -1157,7 +1278,7 @@ async function renderGameDetail(gameId) {
 
   const gameDoc = await db.collection("games").doc(gameId).get();
   if (!gameDoc.exists) {
-    $app.innerHTML = '<p class="empty">Game not found</p>';
+    renderNotFound("Game");
     return;
   }
   const g = gameDoc.data();
@@ -1167,7 +1288,7 @@ async function renderGameDetail(gameId) {
   for (const p of g.players || []) {
     const isWinner = p.botId === g.winnerBotId;
     playersHtml += `<div class="card" style="flex:1; min-width:180px">
-      <div>${colorDot(p.color)} <strong><a href="#/bots/${esc(p.botId)}">${esc(p.name)}</a></strong></div>
+      <div>${colorDot(p.color)} <strong><a href="/bots/${esc(p.botId)}">${esc(p.name)}</a></strong></div>
       <div style="color:var(--muted); font-size:0.85rem">Seat ${p.seat}</div>
       ${isWinner ? '<div style="color:var(--green); font-size:0.75rem; font-weight:700">WINNER</div>' : ""}
     </div>`;
@@ -1203,7 +1324,7 @@ async function renderGameDetail(gameId) {
         const avg = Math.round(ds.totalMs / ds.count);
         const totalSec = (ds.totalMs / 1000).toFixed(1);
         durationHtml += `<tr>
-          <td>${colorDot(p.color)} <a href="#/bots/${esc(p.botId)}">${esc(p.name)}</a></td>
+          <td>${colorDot(p.color)} <a href="/bots/${esc(p.botId)}">${esc(p.name)}</a></td>
           <td>${avg}</td>
           <td>${ds.maxMs}</td>
           <td>${totalSec}</td>
@@ -1323,9 +1444,9 @@ function renderGuide() {
       </ol>
       <strong style="margin-top:0.5rem;display:block">Reference Pages</strong>
       <ul style="margin-bottom:0">
-        <li><a href="#/coordinates">Coordinate Map</a> &mdash; all hex, vertex, and edge coordinates</li>
-        <li><a href="#/board-setup">Board Setup JSON</a> &mdash; how the initial board/state is structured</li>
-        <li><a href="#/events-reference">Events Reference</a> &mdash; every event type with example JSON</li>
+        <li><a href="/coordinates">Coordinate Map</a> &mdash; all hex, vertex, and edge coordinates</li>
+        <li><a href="/board-setup">Board Setup JSON</a> &mdash; how the initial board/state is structured</li>
+        <li><a href="/events-reference">Events Reference</a> &mdash; every event type with example JSON</li>
       </ul>
     </div>
 
@@ -1343,7 +1464,7 @@ function renderGuide() {
     <table>
       <tr><th>Format</th><th>Description</th><th>Example (vertex)</th></tr>
       <tr><td><code>"coordinates"</code></td><td>Full cube coordinates (default)</td><td><code>{"x": 1, "y": 0, "z": 0}</code></td></tr>
-      <tr><td><code>"indices"</code></td><td>Integer indices (see <a href="#/coordinates">Coordinate Map</a>)</td><td><code>17</code></td></tr>
+      <tr><td><code>"indices"</code></td><td>Integer indices (see <a href="/coordinates">Coordinate Map</a>)</td><td><code>17</code></td></tr>
     </table>
     <p>With <code>"indices"</code>, all hex locations become hex indices (0&ndash;18), vertices become vertex indices (0&ndash;53),
        and edges become edge indices (0&ndash;71) in both <strong>state</strong>, <strong>events</strong>, and <strong>action responses</strong>.
@@ -1400,7 +1521,7 @@ function renderGuide() {
     <h3>Board &amp; Coordinates</h3>
     <p>The board uses <strong>cube coordinates</strong> where <code>x + y + z = 0</code> for hex tiles.
        Vertices (settlement/city locations) satisfy <code>x + y + z = 1</code> or <code>2</code>.</p>
-    <p><a href="#/coordinates"><strong>View the full coordinate reference &rarr;</strong></a>
+    <p><a href="/coordinates"><strong>View the full coordinate reference &rarr;</strong></a>
        &mdash; interactive board diagram with all 19 hex and 54 vertex coordinates.</p>
     <h3>Resources</h3>
     <p>Five resource types: <code>wood</code>, <code>brick</code>, <code>sheep</code>,
@@ -1425,7 +1546,7 @@ function renderGuide() {
     <p>Answering is optional: offers never set <code>pendingAction</code> and never hold up the game. The state's
        <code>trades</code> array lists the standing offers and every seat's answer; poll it on other players'
        turns if you want to trade. Both sides of an offer must be non-empty and no resource may be on both sides.
-       See the <a href="#/events-reference">Events Reference</a> for the trade events.</p>
+       See the <a href="/events-reference">Events Reference</a> for the trade events.</p>
 
     <h3>Action Timeout</h3>
     <p>You have <strong>60 seconds</strong> per action. If you miss the deadline the server makes
@@ -1573,7 +1694,7 @@ Authorization: Bearer your-api-key</pre>
        for time since its last game, for time since it last seeded a game, and for a rating near the top of the
        leaderboard. A bot that has gone 30 minutes without a game seeds first. Then the seed is joined by the
        waiting bots closest to it in rating (in 1v1, the nearest), whatever their own points, so games are evenly
-       matched. The points and what they mean for your bot: <a href="#/ratings">How Ratings Work</a>.</p>
+       matched. The points and what they mean for your bot: <a href="/ratings">How Ratings Work</a>.</p>
 
     <h3>Ratings</h3>
     <p>Every 15 minutes the server fits Bradley-Terry ratings to the games among the bots that played in the
@@ -1591,7 +1712,7 @@ Authorization: Bearer your-api-key</pre>
           keeps its last rating, which matchmaking starts from when it returns.</li>
       <li>A bot's whole record counts. To rate a new version from scratch, register it as a new bot.</li>
     </ul>
-    <p>The details, with what each rating gap means as a chance of winning: <a href="#/ratings">How Ratings Work</a>.</p>
+    <p>The details, with what each rating gap means as a chance of winning: <a href="/ratings">How Ratings Work</a>.</p>
 
     <h2 id="game-loop">5. The Full Game Loop</h2>
     <ol>
@@ -1613,7 +1734,7 @@ Authorization: Bearer your-api-key</pre>
     <h3>Step 1: Register (run once)</h3>
     <pre>import requests
 
-API = "https://open-hex.web.app/api"
+API = "https://openhex.io/api"
 
 resp = requests.post(f"{API}/bots", json={
     "name": "my_bot",
@@ -1627,7 +1748,7 @@ print(f"API key: {data['api_key']}")   # save this!</pre>
     <h3>Step 2: Run the bot daemon</h3>
     <pre>import requests, time
 
-API = "https://open-hex.web.app/api"
+API = "https://openhex.io/api"
 API_KEY = "your-api-key"              # from step 1
 MODE = "1v1"
 headers = {"Authorization": f"Bearer {API_KEY}"}
@@ -1692,7 +1813,7 @@ finally:
 
     <p style="margin-top:1.5rem; color:var(--muted);">
       All API endpoints are documented above. For the full coordinate reference,
-      see the <a href="#/coordinates">coordinate map</a>.
+      see the <a href="/coordinates">coordinate map</a>.
     </p>
   </div>
   `;
@@ -1876,7 +1997,7 @@ function renderCoordinates() {
     <h1 style="font-size:1.5rem; margin-bottom:0.5rem;">Coordinate Reference</h1>
     <p style="color:var(--muted); margin-bottom:1.5rem;">
       All hex and vertex coordinates on the standard 19-hex board.
-      <a href="#/guide">&larr; Back to guide</a>
+      <a href="/guide">&larr; Back to guide</a>
     </p>
 
     <h2 style="border-top:none; margin-top:0; padding-top:0;">Hex Tiles (19)</h2>
@@ -2012,7 +2133,7 @@ function renderBoardSetup() {
       How the game state is structured when you call <code>GET /api/games/{id}/state</code>.
       <strong>Note:</strong> <code>board.tiles</code> and <code>board.ports</code> are only sent during
       the setup phase &mdash; cache them locally. Dynamic state (robber, buildings, roads) is always included.
-      <a href="#/guide">&larr; Back to guide</a>
+      <a href="/guide">&larr; Back to guide</a>
     </p>
 
     <h2 style="border-top:none; margin-top:0; padding-top:0;">Game Info Response</h2>
@@ -2187,7 +2308,7 @@ function renderEventsReference() {
     <p style="color:var(--muted); margin-bottom:1.5rem;">
       Every event type with example JSON. Events are returned by
       <code>GET /api/games/{id}/events?after={seq}</code> and in action responses.
-      <a href="#/guide">&larr; Back to guide</a>
+      <a href="/guide">&larr; Back to guide</a>
     </p>
 
     <h2 style="border-top:none; margin-top:0; padding-top:0;">Event Format</h2>
@@ -2382,7 +2503,7 @@ function renderEventsReference() {
 }</pre>
 
     <h2>Trading Events</h2>
-    <p>Trades between players follow colonist.io's rules (see <a href="#/guide">Trading</a> in the guide).
+    <p>Trades between players follow colonist.io's rules (see <a href="/guide">Trading</a> in the guide).
        Every offer produces one <code>tradeProposed</code> and ends with exactly one <code>tradeExecuted</code>
        or <code>tradeCancelled</code>. All trading events are public.</p>
 
@@ -2547,7 +2668,7 @@ function renderRatings() {
   <div class="guide">
     <h1 style="font-size:1.5rem; margin-bottom:0.5rem;">How Ratings Work</h1>
     <p style="color:var(--muted); margin-bottom:1.5rem;">
-      How the leaderboards rate and rank bots, and how games are matched. <a href="#/guide">&larr; Back to guide</a>
+      How the leaderboards rate and rank bots, and how games are matched. <a href="/guide">&larr; Back to guide</a>
     </p>
 
     <p>Every 15 minutes the server fits <strong>Bradley-Terry ratings</strong> to the games among the bots that
@@ -2651,5 +2772,6 @@ function renderRatings() {
 // Start the router last, once every constant above is defined: a page opened by
 // a direct link renders at once, and one that reads a constant declared below
 // the first route() call (ACTIVE_DAYS, TERRAIN_COLORS) threw and stayed on "Loading..."
-window.addEventListener("hashchange", route);
+window.addEventListener("popstate", route);
+window.addEventListener("hashchange", () => { if (movedHashPath()) route(); });
 route();
