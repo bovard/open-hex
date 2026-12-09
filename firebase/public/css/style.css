@@ -70,6 +70,23 @@ tr:hover { background: rgba(255,255,255,0.03); }
   padding: 0.3rem 0.75rem; border-radius: 0.25rem; background: var(--bg);
   border: 1px solid var(--border); font-size: 0.85rem;
 }
+.lb-filter-controls { display: flex; align-items: center; gap: 0.75rem; }
+/* "Recently active": a switch, on (accent) while the leaderboard shows the last 24 hours */
+.lb-filter a.lb-toggle {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  padding: 0; background: none; border: none; color: var(--text);
+}
+.lb-filter a.lb-toggle:hover { text-decoration: none; }
+.lb-toggle-track {
+  position: relative; width: 2rem; height: 1.1rem; border-radius: 9999px;
+  background: var(--border);
+}
+.lb-toggle-track::after {
+  content: ""; position: absolute; top: 0.15rem; left: 0.15rem;
+  width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--text);
+}
+.lb-toggle[aria-checked="true"] .lb-toggle-track { background: var(--accent); }
+.lb-toggle[aria-checked="true"] .lb-toggle-track::after { left: 1.05rem; background: var(--bg); }
 
 /* Guide styles */
 .guide h2 {
