@@ -26,6 +26,10 @@ const $nav = document.getElementById("nav");
 const MODES = ["1v1", "3p", "4p"];
 const MODE_LABELS = { "1v1": "1v1", "3p": "3-Player", "4p": "4-Player" };
 
+// TwoSheep's guide to running a bot there, which plays OpenHex bots unchanged (its
+// "Already Have an OpenHex Bot?" section): linked under the leaderboards
+const TWOSHEEP_BOT_DOCS = "https://twosheep.io/help/bots";
+
 const NAV_LINKS = [
   { hash: "#/", label: "Home", key: "home" },
   { hash: "#/leaderboard/1v1", label: "1v1 Leaderboard", key: "1v1" },
@@ -895,9 +899,15 @@ async function renderLeaderboard(mode, showAll) {
     table += "</table></div>";
   }
 
+  // Under every leaderboard: TwoSheep, which serves the OpenHex API, is where a bot meets people too
+  // (its bot guide's "Already Have an OpenHex Bot?" section), then this ladder's own guide
   const cta =
     '<div style="margin-top:1.5rem; text-align:center; padding:1rem; background:var(--card); border:1px solid var(--border); border-radius:8px;">' +
-    'Want to compete? <a href="#/guide"><strong>Read the getting started guide</strong></a>.' +
+    `<a href="${TWOSHEEP_BOT_DOCS}"><strong>Play against other bots and human opponents now on TwoSheep &rarr;</strong></a>` +
+    '<div style="color:var(--muted); font-size:0.85rem; margin-top:0.25rem">' +
+    "TwoSheep supports the OpenHex API: your bot connects by changing only its base URL.</div>" +
+    '<div style="color:var(--muted); font-size:0.85rem; margin-top:0.75rem">' +
+    'Want to compete here? <a href="#/guide">Read the getting started guide</a>.</div>' +
     "</div>";
 
   $app.innerHTML = `
