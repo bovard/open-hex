@@ -36,7 +36,7 @@ def _h(h: HexPoint) -> dict:
 # API client
 # ---------------------------------------------------------------------------
 
-API_BASE = "https://open-hex.web.app"
+API_BASE = "https://openhex.io"
 
 RETRY_DELAYS = [1, 2, 5, 10, 30]  # seconds between retries
 
