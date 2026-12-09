@@ -8,3 +8,5 @@ venv/
 .pytest_cache/
 node_modules/
 .firebase/
+# macOS Finder folder settings
+.DS_Store
