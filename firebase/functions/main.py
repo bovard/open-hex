@@ -23,7 +23,7 @@ from openhex.json_codec import (
 )
 
 from services.game_manager import (
-    process_action, check_timeouts, create_game, _now_iso, load_state_json, event_docs, replay_json,
+    process_action, check_timeouts, create_game, _now_iso, load_state, event_docs, replay_json,
 )
 from services.hidden_info import event_for_bot, filter_state_for_player
 from services.matchmaker import run_matchmaking
@@ -33,7 +33,6 @@ from config import (
 )
 
 firebase_admin.initialize_app()
-bot_stream.start()
 
 app = Flask(__name__)
 
@@ -307,7 +306,7 @@ def open_stream(bot):
     """The address this bot listens to for its games, good for an hour
     (services/bot_stream.py)."""
     if not bot_stream.enabled():
-        return jsonify({"detail": "This server has no event stream"}), 503
+        return jsonify({"detail": "This server has no event stream"}), 501
     return jsonify(bot_stream.sign_in(bot["botId"]))
 
 
@@ -456,8 +455,8 @@ def get_game_state(bot, game_id):
     if bot_color is None:
         return jsonify({"detail": "You are not in this game"}), 403
 
-    state_json = json.loads(load_state_json(game_id, game, db))
-    filtered = filter_state_for_player(state_json, bot_color)
+    state_text, seq = load_state(game_id, game, db)
+    filtered = filter_state_for_player(json.loads(state_text), bot_color)
 
     # Strip static board data after setup phase
     strip_static_board(filtered)
@@ -473,6 +472,7 @@ def get_game_state(bot, game_id):
     return jsonify({
         "game": _build_game_info(game_id, game),
         "state": filtered,
+        "seq": seq,   # of the last event in this state
         "your_color": bot_color,
     })
 

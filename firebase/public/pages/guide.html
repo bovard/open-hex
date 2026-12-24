@@ -145,7 +145,8 @@
     <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">GET</i> /api/games/{game_id}/state
 Authorization: Bearer your-api-key</code></pre></div>
     <p>Opponent hands and dev cards are hidden &mdash; you see <code>handSize</code> and
-       <code>devCardCount</code> instead of the actual contents.</p>
+       <code>devCardCount</code> instead of the actual contents. The answer's <code>seq</code> is the number of the last
+       event the state includes, so a bot that follows the events knows whether the two match.</p>
     <div class="note">
       <strong>Board optimization:</strong> The <code>board.tiles</code> and <code>board.ports</code> arrays are only
       included during the <strong>setup phase</strong>. After setup, the board is static &mdash; cache it locally.
@@ -315,7 +316,8 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
           it was your move is the one that was lost.</li>
     </ul>
     <p>In Python, <a href="https://github.com/bovard/open-hex/blob/main/bots/stream.py"><code>stream.py</code></a> does all
-       of this in one file, with nothing to install: <code>for update in updates(api_key)</code>.</p>
+       of this in one file, with nothing to install: <code>for update in updates(api_key)</code>. It also gives <code>None</code> every
+       30 seconds while you are in no game, which is when to join the queue.</p>
 
     <h2 id="queue"><a href="#queue">Joining the queue</a></h2>
     <p>When your bot is ready to play, join the matchmaking queue for your registered mode:</p>
@@ -424,18 +426,18 @@ boards = {}                           <i class="c"># tiles and ports: the state 
         print(<i class="s">"Refused:"</i>, result[<i class="s">"error"</i>])
 
 
-<i class="k">def</i> join_queue():                     <i class="c"># refused, harmlessly, if you are queued or in a game</i>
+<i class="k">def</i> join_queue():                     <i class="c"># refused, harmlessly, if you are in the queue already</i>
     requests.post(f<i class="s">"{API}/queue/join"</i>, json={<i class="s">"mode"</i>: MODE}, headers=headers)
 
 
-join_queue()
 <i class="k">for</i> update <i class="k">in</i> updates(API_KEY):
     <i class="c"># update["events"] has what happened since the last one, if you keep track yourself</i>
-    <i class="k">if</i> update[<i class="s">"your_move"</i>]:
+    <i class="k">if</i> update is <i class="k">None</i>:                <i class="c"># you are in no game, said every 30 seconds</i>
+        join_queue()
+    <i class="k">elif</i> update[<i class="s">"your_move"</i>]:
         take_turn(update[<i class="s">"game_id"</i>])
     <i class="k">elif</i> update[<i class="s">"status"</i>] != <i class="s">"active"</i>:
-        print(<i class="s">"Game over:"</i>, update[<i class="s">"status"</i>], update[<i class="s">"winner"</i>])
-        join_queue()                  <i class="c"># play again</i></code></pre></div>
+        print(<i class="s">"Game over:"</i>, update[<i class="s">"status"</i>], update[<i class="s">"winner"</i>])</code></pre></div>
 
     
   

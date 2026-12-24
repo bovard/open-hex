@@ -157,8 +157,9 @@ class BotClient:
 
     def join_queue(self):
         r = requests.post(f"{API_BASE}/api/queue/join",
-                          json={"mode": "1v1"}, headers=self.headers)
-        return r
+                          json={"mode": "1v1"}, headers=self.headers, timeout=30)
+        if r.status_code not in (200, 409):   # 409: it is in the queue already
+            print(f"  Queue: HTTP {r.status_code} {r.text[:200]}", flush=True)
 
     def get_state(self, game_id: str) -> dict:
         r = _request_with_retry("GET", f"{API_BASE}/api/games/{game_id}/state",
@@ -180,42 +181,52 @@ class BotClient:
 # Daemon loop
 # ---------------------------------------------------------------------------
 
+REST_SECONDS = 20 * 60   # between games
 MAX_FAILURES = 20   # in a row, on one move: after that, wait for the server to make it
 
 
 def take_turn(client: BotClient, game_id: str) -> None:
     """Make the move the game waits on, if it waits on this bot."""
-    failures = 0
-    while failures < MAX_FAILURES:
-        gs = client.get_state(game_id)
-        if gs["game"]["status"] != "active":
-            return
-        my_color = PlayerColor(gs["your_color"])
-        state_json = _restore_board(game_id, _api_to_internal_names(gs["state"]), client.headers)
-        state = from_json(_fix_filtered_state(state_json), GameState)
-        if my_color not in state.players_to_act():
-            return
-
-        t0 = time.monotonic()
+    for _ in range(MAX_FAILURES):
         try:
-            action = _discard(state, my_color) or client.bot.pick_action(state, my_color)
-        except Exception as e:
-            print(f"    Bot error: {e}", flush=True)
-            action = {"type": "endTurn"}
-        duration_ms = int((time.monotonic() - t0) * 1000)
-
-        result = client.submit_action(game_id, action, duration_ms=duration_ms)
-        if not result["success"] and action["type"] in ("moveRobber", "playKnight"):
-            action, result = _try_every_hex(client, game_id, state, action, result)
-        if result["success"]:
-            print(f"    {action['type']}", flush=True)
-            return
-        failures += 1
-        print(f"    FAILED {action['type']} - {result.get('error', '')}", flush=True)
-        if state.dice is not None and state.pending_action is None:
-            if client.submit_action(game_id, {"type": "endTurn"})["success"]:
-                print("    endTurn (fallback)", flush=True)
+            if _try_turn(client, game_id):
                 return
+        except requests.RequestException as e:
+            print(f"    Network error: {e}", flush=True)
+            time.sleep(2)
+
+
+def _try_turn(client: BotClient, game_id: str) -> bool:
+    """One try at the move: whether it is made, or nothing is asked of the bot."""
+    gs = client.get_state(game_id)
+    if gs["game"]["status"] != "active":
+        return True
+    my_color = PlayerColor(gs["your_color"])
+    state_json = _restore_board(game_id, _api_to_internal_names(gs["state"]), client.headers)
+    state = from_json(_fix_filtered_state(state_json), GameState)
+    if my_color not in state.players_to_act():
+        return True
+
+    t0 = time.monotonic()
+    try:
+        action = _discard(state, my_color) or client.bot.pick_action(state, my_color)
+    except Exception as e:
+        print(f"    Bot error: {e}", flush=True)
+        action = {"type": "endTurn"}
+    duration_ms = int((time.monotonic() - t0) * 1000)
+
+    result = client.submit_action(game_id, action, duration_ms=duration_ms)
+    if not result["success"] and action["type"] in ("moveRobber", "playKnight"):
+        action, result = _try_every_hex(client, game_id, state, action, result)
+    if result["success"]:
+        print(f"    {action['type']}", flush=True)
+        return True
+    print(f"    FAILED {action['type']} - {result.get('error', '')}", flush=True)
+    if state.dice is not None and state.pending_action is None:
+        if client.submit_action(game_id, {"type": "endTurn"})["success"]:
+            print("    endTurn (fallback)", flush=True)
+            return True
+    return False
 
 
 def _discard(state: GameState, my_color: PlayerColor) -> dict | None:
@@ -250,28 +261,28 @@ def _try_every_hex(client: BotClient, game_id: str, state: GameState, action: di
 
 
 def daemon_loop(client: BotClient):
-    """Main daemon: join the queue, play the game it is matched into, repeat. Never exits."""
+    """Main daemon: queue, play the game the bot is matched into, repeat. Never exits."""
     print(f"Starting daemon for {client.bot.name}", flush=True)
-    client.join_queue()   # refused, which is fine, if the bot is in a game or the queue already
     playing = None
+    rest_until = 0.0
     for update in updates(client.api_key, f"{API_BASE}/api"):
-        game_id = update["game_id"]
         try:
-            if update["status"] == "active":
-                if game_id != playing:
-                    playing = game_id
-                    print(f"\nGame {game_id}: playing {update['your_color']}", flush=True)
+            if update is None:   # in no game: it comes again every 30 s, so a join that fails is made good
+                if time.monotonic() >= rest_until:
+                    client.join_queue()
+            elif update["status"] == "active":
+                if update["game_id"] != playing:
+                    playing = update["game_id"]
+                    print(f"\nGame {playing}: playing {update['your_color']}", flush=True)
                 if update["your_move"]:
-                    take_turn(client, game_id)
-            elif game_id == playing:
+                    take_turn(client, playing)
+            elif update["game_id"] == playing:
                 playing = None
                 winner = (update["winner"] or {}).get("name", "?")
                 print(f"  Game over ({update['status']}). Winner: {winner}", flush=True)
-                print("Sleeping 20 min before next game...", flush=True)
-                time.sleep(1200)
-                client.join_queue()
+                print(f"Resting {REST_SECONDS // 60} min before next game...", flush=True)
+                rest_until = time.monotonic() + REST_SECONDS
         except requests.RequestException as e:
-            # The server makes the move once its time is up, and the stream says so
             print(f"  Network error: {e}", flush=True)
 
 

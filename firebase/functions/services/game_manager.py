@@ -64,13 +64,18 @@ def _engine_rng(engine_seed: str, action_count: int) -> random.Random:
     return random.Random(f"{engine_seed}:{action_count}")
 
 
-def load_state_json(game_id: str, game: dict, db=None) -> str:
-    """The game's full state as JSON text, from the private document."""
+def load_state(game_id: str, game: dict, db=None) -> tuple[str, int | None]:
+    """The game's full state as JSON text, from the private document, and the
+    `seq` of the last event it has in it (-1: none yet; None until the next
+    move of a game from before it was saved)."""
     db = db or _get_db()
     snap = _private_state_ref(db.collection("games").document(game_id)).get()
-    if snap.exists and snap.to_dict().get("stateJson"):
-        return snap.to_dict()["stateJson"]
-    return game["stateJson"]
+    private = snap.to_dict() if snap.exists else {}
+    return private.get("stateJson") or game["stateJson"], private.get("seq")
+
+
+def load_state_json(game_id: str, game: dict, db=None) -> str:
+    return load_state(game_id, game, db)[0]
 
 
 def event_docs(game_id: str, game: dict, after: int = -1, db=None) -> list[dict]:
@@ -179,6 +184,7 @@ def create_game(mode: str, bot_ids: list[str], seed: int | None = None) -> str:
         "seed": seed,
         "engineSeed": _new_engine_seed(),
         "stateJson": json.dumps(to_json(state)),
+        "seq": -1,
         "coordinateFormats": formats,
     })
     batch.commit()
@@ -392,6 +398,7 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
             "seed": seed,
             "engineSeed": engine_seed,
             "stateJson": json.dumps(to_json(new_state)),
+            "seq": update["nextEventSeq"] - 1,
             **({"coordinateFormats": formats} if formats else {}),
         })
         # The events commit with the state they lead to: whoever sees a game
@@ -698,14 +705,13 @@ def check_timeouts() -> int:
             "actionDeadline": None,
             "timeoutStrikes": strikes,
         }
-        game_ref.update(ending)
         private = _private_state_ref(game_ref).get()
-        formats = private.to_dict().get("coordinateFormats") if private.exists else None
-        bot_stream.send(game_id, {**game, **ending}, formats, [], [])
-
+        game_ref.update(ending)
         _update_records(game_id)
         _update_head_to_head(game_id)
         _save_replay_to_gcs(game_id)
+        formats = private.to_dict().get("coordinateFormats") if private.exists else None
+        bot_stream.send(game_id, {**game, **ending}, formats, [], [])
         count += 1
 
     return count

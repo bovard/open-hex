@@ -29,6 +29,11 @@ from tests.test_trading import main_phase
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bots"))
 import stream  # noqa: E402
 
+try:
+    import daemon  # noqa: E402
+except ImportError:   # it needs `requests`
+    daemon = None
+
 RED, BLUE, WHITE = ({"botId": b, "name": b.upper(), "color": c, "seat": i}
                     for i, (b, c) in enumerate((("a", "red"), ("b", "blue"), ("c", "white"))))
 FORMATS = {"a": "coordinates", "b": "indices", "c": "coordinates"}
@@ -50,13 +55,14 @@ class StreamCase(unittest.TestCase):
         """The stream on, `self.sent` what the database was given, in order."""
         self.sent = []
         self.database = mock.MagicMock()
-        self.database.reference.return_value.update.side_effect = lambda d: self.sent.append(d)
+        self.database.patch.side_effect = lambda url, json, timeout: self.sent.append(json) or mock.MagicMock()
         self.auth = mock.MagicMock()
         self.auth.create_custom_token.side_effect = lambda bot_id: f"custom-{bot_id}".encode()
         self.requests = mock.MagicMock()
-        app = types.SimpleNamespace(options={"databaseURL": "https://streams.example"})
-        patcher = mock.patch.multiple(self.stream, _app=app, db=self.database, auth=self.auth,
-                                      requests=self.requests)
+        self.requests.ConnectionError = type("ConnectionError", (OSError,), {})
+        self.requests.Timeout = type("Timeout", (self.requests.ConnectionError,), {})
+        patcher = mock.patch.multiple(self.stream, _database_url=lambda: "https://streams.example",
+                                      _session=lambda: self.database, auth=self.auth, requests=self.requests)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -122,11 +128,19 @@ class WhatEachSeatIsSent(StreamCase):
         self.stream.send("g", {}, None, [], [])
         self.assertEqual(self.sent, [])
 
-    def test_a_database_that_fails_does_not_fail_the_move(self):
-        self.database.reference.return_value.update.side_effect = OSError("no answer")
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.send([event(0, type="diceRolled", player="red")])
-        self.assertIn("no answer", out.getvalue())
+    def test_a_database_that_fails_does_not_fail_the_move_nor_hold_it_up(self):
+        down, slow = self.requests.ConnectionError("closed"), self.requests.Timeout("no answer")
+        refused = mock.MagicMock()
+        refused.raise_for_status.side_effect = OSError("503")
+        for answers, tries, said in (([slow], 1, "no answer"), ([refused], 1, "503"), ([down, down], 2, "closed"),
+                                     ([down, mock.MagicMock()], 2, "")):   # an idle connection it had closed
+            with self.subTest(said=said, tries=tries), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.database.patch = mock.MagicMock(side_effect=answers)
+                self.send([event(0, type="diceRolled", player="red")])
+                self.assertEqual(self.database.patch.call_count, tries)
+                self.assertIn(said, out.getvalue())
+                self.assertEqual(bool(said), bool(out.getvalue()))
+        self.assertEqual(self.database.patch.call_args.args, ("https://streams.example/bot-streams.json?print=silent",))
 
 
 class WhenItIsSent(StreamCase):
@@ -142,8 +156,8 @@ class WhenItIsSent(StreamCase):
                 committed.append(ref.path)
             update = set
 
-        self.database.reference.return_value.update.side_effect = \
-            lambda d: self.sent.append((d, len(committed)))
+        self.database.patch.side_effect = \
+            lambda url, json, timeout: self.sent.append((json, len(committed))) or mock.MagicMock()
         private = {"seed": 1, "engineSeed": "s", "coordinateFormats": FORMATS}
         real = Db.__init__
 
@@ -181,8 +195,11 @@ class WhenItIsSent(StreamCase):
     def test_a_game_aborted_for_its_time_outs_says_so(self):
         strike = test_leaving.StrikeOut()
         strike.gm = test_leaving._import_game_manager()
-        with mock.patch.object(strike.gm.bot_stream, "send") as send:
+        counted = []   # whether the result was counted before the stream was told
+        with mock.patch.object(strike.gm.bot_stream, "send",
+                               side_effect=lambda *a: counted.append(strike.records.called)) as send:
             strike.check_timeouts(main_phase(colors=(PlayerColor.RED, PlayerColor.BLUE)), {"bot-red": 2})
+        self.assertEqual(counted, [True])
         (game_id, game, _, events, to_act), = [c.args for c in send.call_args_list]
         self.assertEqual((game_id, game["status"], game["winnerBotId"], events, to_act),
                          ("g", "aborted", "bot-blue", [], []))
@@ -218,8 +235,8 @@ class SigningIn(StreamCase):
         self.auth.create_custom_token.assert_not_called()
 
     def test_a_server_without_the_database_says_so(self):
-        with mock.patch.object(self.stream, "_app", None):
-            self.assertEqual(self.open().status_code, 503)
+        with mock.patch.object(self.stream, "_database_url", lambda: None):
+            self.assertEqual(self.open().status_code, 501)
             self.send([event(0, type="diceRolled", player="red")])
         self.assertEqual(self.sent, [])
 
@@ -230,7 +247,7 @@ class SigningIn(StreamCase):
 
 def update(seq, *seqs, game="g", status="active", your_move=False):
     return {"game_id": game, "status": status, "seq": seq, "your_move": your_move,
-            "events": [{"seq": n, "event": {"type": f"e{n}"}} for n in seqs]}
+            "action_deadline": None, "events": [{"seq": n, "event": {"type": f"e{n}"}} for n in seqs]}
 
 
 def put(path, data):
@@ -259,7 +276,7 @@ class FollowingTheStream(unittest.TestCase):
             def do_GET(handler):
                 if handler.path == "/listen":
                     return handler.answer(200, "".join(
-                        f"event: {kind}\ndata: {data}\n\n" for kind, data in next(left, ())).encode())
+                        m if isinstance(m, str) else f"event: {m[0]}\ndata: {m[1]}\n\n" for m in next(left, ())).encode())
                 self.asked.append(handler.path)
                 after = int(handler.path.partition("after=")[2] or 0)
                 handler.answer(200, json.dumps(state if handler.path.endswith("/state") else {"events": [
@@ -332,19 +349,41 @@ class FollowingTheStream(unittest.TestCase):
         alive = ("keep-alive", "null")
         self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), alive, patch(**{"00001": update(1, 1)}), alive,
                      patch(**{"end": update(1, status="aborted")}), alive, alive,
-                     put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=4)
+                     put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=6)
         self.assertEqual(self.asked, ["/stream"])
 
     def test_a_games_end_and_the_next_game(self):
         got = self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0)),
                                            "end": json.dumps(update(0, status="aborted"))}}),
                            put("/", None),
-                           put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=2)
-        self.assertEqual([(u["game_id"], u["status"]) for u in got], [("g", "aborted"), ("h", "active")])
+                           put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=3)
+        self.assertEqual([u and (u["game_id"], u["status"]) for u in got], [("g", "aborted"), None, ("h", "active")])
 
-    def test_a_wrong_key_is_the_callers_to_fix(self):
-        with self.assertRaises(urllib.error.HTTPError):
-            self.follow([], sign_in=401)
+    def test_none_while_the_bot_is_in_no_game(self):
+        alive = ("keep-alive", "null")
+        got = self.follow([put("/", None), alive, patch(**{"00000": update(0, 0)}), alive,
+                           patch(**{"end": update(0, status="aborted")}), alive, alive], [put("/", None)], n=7)
+        self.assertEqual([u and u["status"] for u in got], [None, None, "active", "aborted", None, None, None])
+
+    def test_the_game_going_on_comes_after_one_that_is_over(self):
+        # The new game's start, which takes the old one's place, was lost
+        both = {"new": {"00000": json.dumps(update(0, 0, game="new"))},
+                "old": {"00007": json.dumps(update(7, *range(8), game="old", status="completed"))}}
+        alive = ("keep-alive", "null")
+        got = self.follow([put("/", both), alive, alive], record=[0], n=3, state={
+            "your_color": "red", "state": {}, "game": {"status": "active", "current_player_color": "red",
+                                                       "turn_number": 1, "action_deadline": "", "winner": None}})
+        self.assertEqual([(u["game_id"], u["your_move"]) for u in got], [("old", False), ("new", False), ("new", True)])
+
+    def test_a_message_cut_off_is_read_again(self):
+        got = self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), "event: patch\ndata: {\"path\":\"/"],
+                          [put("/", {"g": {"00000": json.dumps(update(0, 0)), "00001": json.dumps(update(1, 1))}})], n=2)
+        self.assertEqual(self.seqs(got), [[0], [1]])
+
+    def test_a_wrong_key_or_a_server_without_a_stream_is_the_callers_to_fix(self):
+        for status in (401, 404, 501):
+            with self.subTest(status=status), self.assertRaises(urllib.error.HTTPError):
+                self.follow([], sign_in=status)
 
     def test_a_stream_that_refuses_or_ends_at_once_is_opened_again_after_a_wait(self):
         refused = urllib.error.HTTPError("https://streams.example/x", 401, "expired", None, None)
@@ -360,6 +399,48 @@ class FollowingTheStream(unittest.TestCase):
                 mock.patch.object(stream.time, "sleep") as sleep:
             self.assertEqual(next(stream.updates("key", "https://api.example"))["seq"], 0)
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
+
+
+@unittest.skipIf(daemon is None, "requests is not installed")
+class TheDaemon(unittest.TestCase):
+    def run_on(self, *updates, clock=itertools.repeat(0), **client):
+        """What the daemon asks of its client on these updates: `J` a join, `T` a turn."""
+        did = []
+        bot = mock.MagicMock(**client)
+        bot.join_queue.side_effect = lambda: did.append("J")
+        with mock.patch.object(daemon, "updates", lambda *a: iter(updates)), \
+                mock.patch.object(daemon, "take_turn", lambda client, game_id: did.append("T")), \
+                mock.patch.object(daemon.time, "monotonic", side_effect=clock), \
+                contextlib.redirect_stdout(io.StringIO()):
+            daemon.daemon_loop(bot)
+        return "".join(did)
+
+    def test_it_queues_whenever_it_is_in_no_game(self):
+        over = {**update(9, status="aborted"), "your_color": "red", "winner": None}
+        # As it starts, again until a game comes, and after one that ended while it was away
+        self.assertEqual(self.run_on(None, None, over, None), "JJJ")
+
+    def test_it_plays_then_rests_before_it_queues_again(self):
+        mine = {**update(0, your_move=True), "your_color": "red"}
+        over = {**update(9, status="completed"), "your_color": "red", "winner": None}
+        rest = daemon.REST_SECONDS
+        self.assertEqual(self.run_on(None, mine, {**mine, "your_move": False}, over, None, None,
+                                     clock=iter([0, 100, 130, 100 + rest])), "JTJ")
+
+    def test_a_join_that_fails_is_tried_again(self):
+        bot = mock.MagicMock()
+        bot.join_queue.side_effect = [daemon.requests.ConnectionError("down"), None]
+        with mock.patch.object(daemon, "updates", lambda *a: iter([None, None])), \
+                contextlib.redirect_stdout(io.StringIO()):
+            daemon.daemon_loop(bot)
+        self.assertEqual(bot.join_queue.call_count, 2)
+
+    def test_a_move_the_server_failed_is_tried_again(self):
+        tries = mock.MagicMock(side_effect=[daemon.requests.HTTPError("500"), False, True])
+        with mock.patch.object(daemon, "_try_turn", tries), mock.patch.object(daemon.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            daemon.take_turn(mock.MagicMock(), "g")
+        self.assertEqual(tries.call_count, 3)
 
 
 if __name__ == "__main__":

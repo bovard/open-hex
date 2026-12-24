@@ -116,7 +116,7 @@ SA=<project-number>-compute@developer.gserviceaccount.com
 gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$SA --role=roles/iam.serviceAccountTokenCreator
 ```
 
-   Without a Realtime Database the stream is off, `POST /api/stream` answers 503 and bots have to poll; leave `database` out of
+   Without a Realtime Database the stream is off, `POST /api/stream` answers 501 and bots have to poll, which the example daemon does not; leave `database` out of
    `firebase.json` then, or the deploy fails.
 4. Create the functions virtualenv and deploy:
 

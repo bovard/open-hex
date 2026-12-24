@@ -19,13 +19,14 @@ there is under a bot is its latest game.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import firebase_admin
 import requests
-from firebase_admin import auth, db
+from firebase_admin import auth
 
 import config as cfg
 from services.hidden_info import event_for_bot
@@ -33,23 +34,44 @@ from services.hidden_info import event_for_bot
 ROOT = "bot-streams"
 
 
-# The Firebase app the updates are sent with (`start`); None while the stream is off
-_app = None
-
-
-def start() -> None:
-    """Once, as the functions load, after the default app. Updates have an app
-    of their own: the default one waits two minutes for a database that doesn't
-    answer, and a move waits for its update."""
-    global _app
-    url = firebase_admin.get_app().options.get("databaseURL")
-    if url:
-        _app = firebase_admin.initialize_app(
-            options={"databaseURL": url, "httpTimeout": cfg.STREAM_TIMEOUT_SECONDS}, name="bot-stream")
+def _database_url() -> str | None:
+    return firebase_admin.get_app().options.get("databaseURL")
 
 
 def enabled() -> bool:
-    return _app is not None
+    return bool(_database_url())
+
+
+def _address(path: str, **params: str) -> str:
+    """A place in the database, for its REST API."""
+    url = urlsplit(_database_url())
+    query = urlencode([*parse_qsl(url.query), *params.items()])
+    return urlunsplit(url._replace(path=f"/{path}.json", query=query))
+
+
+@functools.cache
+def _session() -> requests.Session:
+    """Signed in to the database as the server."""
+    if os.environ.get("FIREBASE_DATABASE_EMULATOR_HOST"):
+        session = requests.Session()
+        session.headers["Authorization"] = "Bearer owner"
+        return session
+    from google.auth.transport.requests import AuthorizedSession
+    return AuthorizedSession(firebase_admin.get_app().credential.get_credential())
+
+
+def _write(updates: dict) -> None:
+    """All the updates at once. Not through `firebase_admin.db`, which tries
+    again for up to 7 seconds when the database is down: a move waits for this."""
+    for again in (True, False):
+        try:
+            _session().patch(_address(ROOT, print="silent"), json=updates,
+                             timeout=cfg.STREAM_TIMEOUT_SECONDS).raise_for_status()
+            return
+        except requests.ConnectionError as e:
+            # The database may have closed a connection left idle: that shows at once
+            if not again or isinstance(e, requests.Timeout):
+                raise
 
 
 def _update(game_id: str, game: dict, player: dict, fmt: str, events: list[dict],
@@ -99,7 +121,7 @@ def send(game_id: str, game: dict, formats: dict | None, events: list[dict], to_
             else:
                 key = f"{events[-1]['seq']:05d}" if events else "end"
                 updates[f"{p['botId']}/{game_id}/{key}"] = text
-        db.reference(ROOT, app=_app).update(updates)
+        _write(updates)
     except Exception as e:
         print(f"Failed to send game {game_id}'s stream update: {e!r}")
 
@@ -114,7 +136,4 @@ def sign_in(bot_id: str) -> dict:
                       timeout=10)
     r.raise_for_status()
     body = r.json()
-    url = urlsplit(_app.options.get("databaseURL"))
-    query = urlencode([*parse_qsl(url.query), ("auth", body["idToken"])])
-    return {"url": urlunsplit(url._replace(path=f"/{ROOT}/{bot_id}.json", query=query)),
-            "expires_in": int(body["expiresIn"])}
+    return {"url": _address(f"{ROOT}/{bot_id}", auth=body["idToken"]), "expires_in": int(body["expiresIn"])}

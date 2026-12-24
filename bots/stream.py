@@ -1,10 +1,13 @@
 """Follow a bot's games on the OpenHex event stream. Standard library only.
 
     for update in updates(api_key):
-        if update["your_move"]:
+        if update is None:
+            ...   # in no game: POST /queue/join
+        elif update["your_move"]:
             ...   # GET /state, choose, POST /actions
 
-Each update is a dict (https://openhex.io/guide#event-stream): `game_id`,
+None comes once the stream is open, then every 30 seconds, for as long as the
+bot is in no game. Any other update is a dict (https://openhex.io/guide#event-stream): `game_id`,
 `status`, `your_color`, `your_move`, `events` and more. `updates` never ends:
 it signs in again when the hour is up, connects again when the network fails,
 asks for any event the stream missed, so `events` never skips or repeats one,
@@ -62,6 +65,10 @@ def _messages(url: str) -> Iterator[dict | str | object | None]:
                 return
 
 
+def _going_on(update: dict | None) -> bool:
+    return update is not None and update["status"] == "active"
+
+
 def _look(api: str, api_key: str, update: dict) -> dict:
     """The update as the game stands now: the one that said it was the bot's
     move, or that the game was over, may be the one that was lost."""
@@ -77,42 +84,50 @@ def _look(api: str, api_key: str, update: dict) -> dict:
             **{k: game[k] for k in ("current_player_color", "turn_number", "action_deadline", "winner")}}
 
 
-def updates(api_key: str, api: str = API) -> Iterator[dict]:
+def updates(api_key: str, api: str = API) -> Iterator[dict | None]:
     """Every update of the bot's games from now on, its current game's events
-    so far first."""
+    so far first, and None while it is in no game."""
     seen: dict[str, int] = {}   # game id -> the last event given
-    latest = None                # the last update given
-    quiet = False                # whether nothing has come since the last QUIET
+    latest = None               # the last update of the bot's latest game
     wait = 1
     while True:
+        quiet = opened = False   # whether nothing has come since the last QUIET; whether anything has yet
         try:
             for data in _messages(_call(api, api_key, "POST", "/stream")["url"]):
                 wait = 1
                 found = list(map(json.loads, _texts(data))) if data is not QUIET else []
-                if data is QUIET and quiet and latest and latest["status"] == "active":
+                if data is QUIET and quiet and _going_on(latest):
                     found = [_look(api, api_key, latest)]
                 quiet = data is QUIET
+
                 games: dict[str, list[dict]] = {}
                 for update in found:
                     games.setdefault(update["game_id"], []).append(update)
-                for game_id, found in games.items():
-                    newest = max(found, key=lambda u: (u["seq"], u["status"] != "active"))
-                    last = seen.get(game_id, -1)
-                    if newest["seq"] < last:
+                newest = {g: max(us, key=lambda u: (u["seq"], u["status"] != "active")) for g, us in games.items()}
+                # The game the bot is in comes last, after one whose end is still there
+                for game_id in sorted(games, key=lambda g: (_going_on(newest[g]), newest[g]["action_deadline"] or "")):
+                    update, last = newest[game_id], seen.get(game_id, -1)
+                    if update["seq"] < last:
                         continue   # it came late: a newer one has been given
-                    events = {e["seq"]: e for u in found for e in u["events"]}
-                    new = range(last + 1, newest["seq"] + 1)
+                    events = {e["seq"]: e for u in games[game_id] for e in u["events"]}
+                    new = range(last + 1, update["seq"] + 1)
                     if any(seq not in events for seq in new):
                         missed = _call(api, api_key, "GET", f"/games/{game_id}/events?after={last}")
                         events.update((e["seq"], e) for e in missed["events"])
-                    seen[game_id] = newest["seq"]
-                    latest = {**newest, "events": [events[seq] for seq in new]}
-                    yield latest
+                    seen[game_id] = update["seq"]
+                    update = {**update, "events": [events[seq] for seq in new]}
+                    if _going_on(update) or not _going_on(latest) or latest["game_id"] == game_id:
+                        latest = update
+                    yield update
+
+                if (quiet or not opened) and not _going_on(latest):
+                    yield None
+                opened = True
         except urllib.error.HTTPError as e:
-            if e.code == 401 and e.url.startswith(api):
-                raise   # the API key is wrong
+            if e.code in (401, 404, 501) and e.url == f"{api}/stream":
+                raise   # the API key is wrong, or this server has no stream
             print(f"  Stream: HTTP {e.code}, again in {wait}s...", flush=True)
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, http.client.HTTPException, ValueError) as e:   # ValueError: cut off in mid-message
             print(f"  Stream: {e or type(e).__name__}, again in {wait}s...", flush=True)
         # Here too when the hour's sign-in has ended
         time.sleep(wait)
