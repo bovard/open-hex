@@ -258,10 +258,28 @@ def patch(**updates):
     return "patch", json.dumps({"path": "/", "data": {f"g/{k}": json.dumps(u) for k, u in updates.items()}})
 
 
+class Clock:
+    """Time that passes only while the client sleeps."""
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        if seconds:
+            self.slept.append(seconds)
+        self.now += seconds
+        if len(self.slept) > 500:
+            raise AssertionError("the client waits for ever and says nothing")
+
+
 class FollowingTheStream(unittest.TestCase):
-    def follow(self, *connections, record=(), state=None, n=1, sign_in=200):
-        """The first n updates the client gives, each connection sending its messages and ending."""
-        self.asked, left = [], iter(connections)
+    def follow(self, *connections, record=(), n=1, sign_in=200, seconds=0, api=None):
+        """The first n updates the client gives, each connection sending its messages and ending, `seconds` later.
+        `record` is the events the API has, `api` the bot's game as it answers for it, None in no game."""
+        self.asked, self.clock, left = [], Clock(), iter(connections)
+        api = {"id": "g", "me": "red", "current_player_color": "blue", "status": "active", "state": {}, **api} if api is not None else None
 
         class Handler(BaseHTTPRequestHandler):
             def answer(handler, status, body=b"{}"):
@@ -271,16 +289,29 @@ class FollowingTheStream(unittest.TestCase):
 
             def do_POST(handler):
                 self.asked.append(handler.path)
-                handler.answer(sign_in, json.dumps({"url": f"{base}/listen"}).encode())
+                status = sign_in(self.clock.now) if callable(sign_in) else sign_in
+                handler.answer(status, json.dumps({"url": f"{base}/listen"}).encode())
 
             def do_GET(handler):
                 if handler.path == "/listen":
-                    return handler.answer(200, "".join(
+                    handler.answer(200, "".join(
                         m if isinstance(m, str) else f"event: {m[0]}\ndata: {m[1]}\n\n" for m in next(left, ())).encode())
+                    self.clock.now += seconds
+                    return None
                 self.asked.append(handler.path)
-                after = int(handler.path.partition("after=")[2] or 0)
-                handler.answer(200, json.dumps(state if handler.path.endswith("/state") else {"events": [
-                    {"seq": s, "event": {"type": f"e{s}"}} for s in record if s > after]}).encode())
+                now = api and {k: v(self.clock.now) if callable(v) else v for k, v in api.items()}
+                known = record(self.clock.now) if callable(record) else record
+                game = now and {"id": now["id"], "status": now["status"], "current_player_color": now["current_player_color"],
+                                "turn_number": 3, "action_deadline": "soon", "winner": None, "mode": "1v1", "players": []}
+                if handler.path == "/games?status=active":
+                    body = [game] if game and game["status"] == "active" else []
+                elif handler.path.endswith("/state"):
+                    body = {"game": game, "state": now["state"], "your_color": now["me"],
+                            "seq": now["seq"] if "seq" in now else max(known, default=-1)}
+                else:
+                    after = int(handler.path.partition("after=")[2])
+                    body = {"events": [{"seq": s, "event": {"type": f"e{s}"}} for s in known if s > after]}
+                handler.answer(200, json.dumps(body).encode())
 
             def log_message(handler, *args):
                 pass
@@ -290,7 +321,13 @@ class FollowingTheStream(unittest.TestCase):
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        with mock.patch.object(stream.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+        real = stream._messages
+
+        def messages(url):
+            for m in real(url):
+                self.clock.now += 30 * (m is stream.QUIET)   # it says so every 30 seconds
+                yield m
+        with mock.patch.object(stream, "time", self.clock), mock.patch.object(stream, "_messages", messages), contextlib.redirect_stdout(io.StringIO()):
             return list(itertools.islice(stream.updates("key", base), n))
 
     def seqs(self, updates):
@@ -302,10 +339,10 @@ class FollowingTheStream(unittest.TestCase):
                             "00002": json.dumps(update(2, 2))}}),
             ("keep-alive", "null"),
             patch(**{"00003": update(3, 3, your_move=True)}),
-            put("/g/00004", json.dumps(update(4, 4)))], n=3)
+            put("/g/00004", json.dumps(update(4, 4)))], n=3, record=[0, 1, 2], api={})
         self.assertEqual(self.seqs(got), [[0, 1, 2], [3], [4]])
         self.assertEqual([u["your_move"] for u in got], [False, True, False])   # the newest word counts
-        self.assertEqual(self.asked, ["/stream"])
+        self.assertEqual(self.asked, ["/stream", "/games/g/state"])   # a look after 30 quiet seconds, with no news
 
     def test_events_the_stream_missed_are_asked_for(self):
         got = self.follow([put("/", {"g": {"start": json.dumps(update(-1))}}), patch(**{"00000": update(0, 0)}),
@@ -323,34 +360,32 @@ class FollowingTheStream(unittest.TestCase):
         for ending in ([("auth_revoked", "credential is no longer valid")], [("cancel", "null")], []):
             with self.subTest(ending=ending):
                 got = self.follow([put("/", {"g": so_far}), *ending],
-                                  [put("/", {"g": {**so_far, "00001": json.dumps(update(1, 1))}})], n=2)
+                                  [put("/", {"g": {**so_far, "00001": json.dumps(update(1, 1))}})], n=2, record=[0], api={})
                 self.assertEqual(self.seqs(got), [[0], [1]])
-                self.assertEqual(self.asked, ["/stream"] * 2)
+                self.assertEqual(self.asked.count("/stream"), 2)
 
     def test_a_game_gone_quiet_is_looked_at(self):
         alive = ("keep-alive", "null")
 
-        def quiet(state, status="active", me="blue", n=2):
-            return self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), alive, alive],
-                               record=[0, 1], n=n, state={"your_color": me, "state": state, "game": {
-                                   "status": status, "current_player_color": "red", "turn_number": 3,
-                                   "action_deadline": "soon", "winner": None}})[-1]
+        def quiet(n=2, **api):
+            return self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), alive],
+                               record=[0, 1], n=n, api=api)[-1]
 
         # The update that said it was red's move was lost
-        got = quiet({}, me="red")
+        got = quiet(current_player_color="red")
         self.assertEqual((got["your_move"], got["seq"], self.seqs([got]), got["turn_number"]), (True, 1, [[1]], 3))
-        self.assertEqual(self.asked, ["/stream", "/games/g/events?after=0", "/games/g/state"])
-        self.assertFalse(quiet({})["your_move"])
-        self.assertTrue(quiet({"pendingAction": {"type": "discardResources", "players": {"blue": 4}}})["your_move"])
-        self.assertEqual(quiet({}, status="completed")["status"], "completed")
-        self.assertEqual(quiet({"leftPlayers": ["blue"]})["status"], "left")
+        self.assertEqual(self.asked, ["/stream", "/games/g/state", "/games/g/events?after=0"])
+        self.assertFalse(quiet(current_player_color="blue")["your_move"])
+        self.assertTrue(quiet(state={"pendingAction": {"type": "discardResources", "players": {"red": 4}}})["your_move"])
+        self.assertEqual(quiet(status="completed")["status"], "completed")
+        self.assertEqual(quiet(state={"leftPlayers": ["red"]}, current_player_color="red")["status"], "left")
 
     def test_a_game_is_not_looked_at_while_it_goes_on_nor_once_it_is_over(self):
         alive = ("keep-alive", "null")
-        self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), alive, patch(**{"00001": update(1, 1)}), alive,
-                     patch(**{"end": update(1, status="aborted")}), alive, alive,
-                     put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=6)
-        self.assertEqual(self.asked, ["/stream"])
+        with mock.patch.object(stream, "QUIET_SECONDS", 31):   # each look but the first comes just after some news
+            self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), alive, patch(**{"00001": update(1, 1)}), alive,
+                         patch(**{"end": update(1, status="aborted")}), alive, alive], n=5)
+        self.assertEqual(self.asked, ["/stream", "/games?status=active", "/games?status=active"])   # is it in another?
 
     def test_a_games_end_and_the_next_game(self):
         got = self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0)),
@@ -359,46 +394,79 @@ class FollowingTheStream(unittest.TestCase):
                            put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=3)
         self.assertEqual([u and (u["game_id"], u["status"]) for u in got], [("g", "aborted"), None, ("h", "active")])
 
+    def test_a_games_end_is_given_once(self):
+        over = put("/", {"g": {"00000": json.dumps(update(0, 0)), "end": json.dumps(update(0, status="aborted"))}})
+        got = self.follow([over], [over], [over], n=6)
+        self.assertEqual([u and u["status"] for u in got], ["aborted"] + [None] * 5)
+
     def test_none_while_the_bot_is_in_no_game(self):
         alive = ("keep-alive", "null")
         got = self.follow([put("/", None), alive, patch(**{"00000": update(0, 0)}), alive,
-                           patch(**{"end": update(0, status="aborted")}), alive, alive], [put("/", None)], n=7)
-        self.assertEqual([u and u["status"] for u in got], [None, None, "active", "aborted", None, None, None])
+                           patch(**{"end": update(0, status="aborted")}), alive, alive], n=6,
+                          record=[0], api={"status": lambda now: "active" if now == 60 else "aborted"})   # it is in the game then
+        self.assertEqual([u and u["status"] for u in got], [None, None, "active", "aborted", None, None])
 
     def test_the_game_going_on_comes_after_one_that_is_over(self):
         # The new game's start, which takes the old one's place, was lost
         both = {"new": {"00000": json.dumps(update(0, 0, game="new"))},
                 "old": {"00007": json.dumps(update(7, *range(8), game="old", status="completed"))}}
         alive = ("keep-alive", "null")
-        got = self.follow([put("/", both), alive, alive], record=[0], n=3, state={
-            "your_color": "red", "state": {}, "game": {"status": "active", "current_player_color": "red",
-                                                       "turn_number": 1, "action_deadline": "", "winner": None}})
+        got = self.follow([put("/", both), alive, alive], record=[0], n=3,
+                          api={"id": "new", "current_player_color": "red"})
         self.assertEqual([(u["game_id"], u["your_move"]) for u in got], [("old", False), ("new", False), ("new", True)])
 
     def test_a_message_cut_off_is_read_again(self):
         got = self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), "event: patch\ndata: {\"path\":\"/"],
-                          [put("/", {"g": {"00000": json.dumps(update(0, 0)), "00001": json.dumps(update(1, 1))}})], n=2)
+                          [put("/", {"g": {"00000": json.dumps(update(0, 0)), "00001": json.dumps(update(1, 1))}})], n=2, record=[0], api={})
         self.assertEqual(self.seqs(got), [[0], [1]])
 
-    def test_a_wrong_key_or_a_server_without_a_stream_is_the_callers_to_fix(self):
-        for status in (401, 404, 501):
-            with self.subTest(status=status), self.assertRaises(urllib.error.HTTPError):
-                self.follow([], sign_in=status)
+    def test_a_wrong_key_is_the_callers_to_fix(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.follow([], sign_in=401)
 
-    def test_a_stream_that_refuses_or_ends_at_once_is_opened_again_after_a_wait(self):
-        refused = urllib.error.HTTPError("https://streams.example/x", 401, "expired", None, None)
-        answers = iter([refused, [], [], [{"g": json.dumps(update(0, 0))}]])
+    def turns(self, got):
+        """What a bot is told while the events come one every 10 seconds, and it is its move from the third on."""
+        return [u and (u["seq"], u["your_move"], len(u["events"])) for u in got]
 
-        def messages(url):
-            answer = next(answers)
-            if isinstance(answer, Exception):
-                raise answer
-            return iter(answer)
-        with mock.patch.object(stream, "_messages", messages), contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.object(stream, "_call", return_value={"url": "x"}), \
-                mock.patch.object(stream.time, "sleep") as sleep:
-            self.assertEqual(next(stream.updates("key", "https://api.example"))["seq"], 0)
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
+    GOING = {"record": lambda now: range(int(now // 10) + 1), "api": {"current_player_color": lambda now: "red" if now >= 20 else "blue"}}
+
+    def test_without_a_stream_the_game_is_asked_for(self):
+        # The server has none (501), had one before it was put back (404), or can't sign the bot in (500)
+        for status in (500, 501, 404):
+            with self.subTest(status=status):
+                got = self.follow(sign_in=status, n=3, **self.GOING)
+                self.assertEqual(self.turns(got), [(0, False, 1), (1, False, 1), (2, True, 1)])
+                self.assertLess(self.clock.now, 25)   # a move has 60 seconds
+                self.assertLess(self.asked.count("/stream"), 6)
+
+    def test_a_game_the_stream_does_not_know_is_asked_for(self):
+        # One from before the stream, as a bot starts and as it waits; its state has no seq
+        alive = ("keep-alive", "null")
+        for connection in ([put("/", None), *[alive] * 9], [put("/", {"old": {"00007": json.dumps(
+                update(7, *range(8), game="old", status="completed"))}}), alive]):
+            with self.subTest(connection=connection[0]):
+                got = self.follow(*[connection] * 9, n=4, record=self.GOING["record"], api={**self.GOING["api"], "seq": None})
+                self.assertEqual([t for t in self.turns(got) if t and t[0] != 7][:3], [(0, False, 1), (1, False, 1), (2, True, 1)])
+                self.assertLess(self.clock.now, 35)
+
+    def test_a_server_that_stopped_sending_in_mid_game_is_noticed(self):
+        # The database has the game up to event 0 for good; each connection says so
+        start = [put("/", {"g": {"00000": json.dumps(update(0, 0))}}), *[("keep-alive", "null")] * 3]
+        got = self.follow(start, start, start, n=4, record=lambda now: range(int(now // 10) + 2),
+                          api={"current_player_color": lambda now: "red" if now >= 50 else "blue"})
+        # Four events are found as the game is looked at after 30 seconds, then each one as it comes
+        self.assertEqual(self.turns(got), [(0, False, 1), (4, False, 4), (5, False, 1), (6, True, 1)])
+        self.assertLess(self.clock.now, 55)
+
+    def test_a_stream_that_ends_at_once_is_opened_less_and_less_often(self):
+        so_far = [put("/", {"g": {"00000": json.dumps(update(0, 0))}})]
+
+        def waits(seconds):
+            times = []
+            self.follow(*[so_far] * 8, n=8, record=[0], api={}, seconds=seconds, sign_in=lambda now: times.append(now) or 200)
+            return [b - a - seconds for a, b in zip(times, times[1:])]
+        self.assertEqual(waits(0), [1, 2, 4, 8, 16, 30, 30])
+        self.assertEqual(waits(3600), [1] * 7)   # the hour's sign-in ended
 
 
 @unittest.skipIf(daemon is None, "requests is not installed")

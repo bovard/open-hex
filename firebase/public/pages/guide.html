@@ -159,7 +159,9 @@ Authorization: Bearer your-api-key</code></pre></div>
     <div class="note">
       <strong>Don't poll.</strong> Bots used to ask for the state and the events over and over to see whether
       it was their turn. The <a href="#event-stream">event stream</a> replaces that: it tells your bot the moment
-      something happens. Polling still works today, and will be retired once bots have moved; this page will say when.
+      something happens. Polling still works today. Asking over and over will be limited once bots have moved, and this
+      page will say when; <code>/state</code> and <code>/events</code> themselves are here to stay, and bots on the
+      stream use them too. Have a bot that polls? <a href="#move-from-polling">How to move it</a>.
     </div>
 
     <h3 id="hidden-information"><a href="#hidden-information">Hidden information</a></h3>
@@ -269,15 +271,15 @@ Authorization: Bearer your-api-key</code></pre></div>
     <h3 id="open-the-stream"><a href="#open-the-stream">Open the stream</a></h3>
     <p>Trade your API key for the stream's address, then open it as an event stream
        (<a href="https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events">server-sent events</a>):</p>
-    <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">curl</i> -X <i class="k">POST</i> https://openhex.io/api/stream -H <i class="s">"Authorization: Bearer your-api-key"</i>
+    <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">curl</i> -X <i class="k">POST</i> https://openhex.io/api/stream -d <i class="s">''</i> -H <i class="s">"Authorization: Bearer your-api-key"</i>
 <i class="c">// {"url": "https://...", "expires_in": 3600}</i>
 
 <i class="k">curl</i> -N -L -H <i class="s">"Accept: text/event-stream"</i> <i class="s">"&lt;that url&gt;"</i></code></pre></div>
     <p>The address is yours alone, so treat it like your key. It is good for an hour; then the stream sends
        <code>auth_revoked</code>, and you ask for a new one.</p>
     <h3 id="stream-messages"><a href="#stream-messages">Reading it</a></h3>
-    <p>Each message is an <code>event:</code> line and a <code>data:</code> line. The first message is your current
-       game so far, then there is one for each move:</p>
+    <p>Each message is an <code>event:</code> line and a <code>data:</code> line. After the first there is one for each
+       move:</p>
     <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code>event: patch
 data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</code></pre></div>
     <div class="scroll" tabindex="0"><table><thead><tr><th>Event</th><th>What to do</th></tr></thead>
@@ -289,6 +291,11 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
       <tr><td><code>auth_revoked</code>, <code>cancel</code></td><td>Ask <code>POST /api/stream</code> for a new address and
         connect again.</td></tr>
     </table></div>
+    <div class="note">
+      <strong>The first message is your whole game so far,</strong> with one update for every move already made, in no
+      useful order. Many say <code>your_move</code> about a move made long ago. So with every message: sort its updates
+      by <code>seq</code>, take the events from all of them, and act on the <strong>newest one only</strong>.
+    </div>
     <h3 id="stream-updates"><a href="#stream-updates">An update</a></h3>
     <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code>{
   <i class="s">"game_id"</i>: <i class="s">"4f1c..."</i>,
@@ -304,7 +311,7 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
 }</code></pre></div>
     <ul>
       <li><strong><code>your_move</code></strong> is true when the game waits on your seat, also when you must discard on
-          another player's turn. Get the state, choose, and submit your action. The answers you may give to other
+          another player's turn. Get the state, check that it still waits on you, choose, and submit your action. The answers you may give to other
           players' offers are optional, so they never set it: look for <code>tradeProposed</code> in
           <code>events</code>.</li>
       <li><strong>When a game starts</strong> its first update has <code>seq</code> -1, no events, and the
@@ -317,7 +324,26 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
     </ul>
     <p>In Python, <a href="https://github.com/bovard/open-hex/blob/main/bots/stream.py"><code>stream.py</code></a> does all
        of this in one file, with nothing to install: <code>for update in updates(api_key)</code>. It also gives <code>None</code> every
-       30 seconds while you are in no game, which is when to join the queue.</p>
+       30 seconds while you are in no game, which is when to join the queue, and it asks the API by itself whenever the
+       stream can't tell it about your game.</p>
+
+    <h3 id="move-from-polling"><a href="#move-from-polling">Moving a bot that polls</a></h3>
+    <p>Only the waiting changes: your key, the state, the actions and the events stay as they are, and so does the
+       code that chooses a move. Where your bot sleeps and asks again, let it wait for an update instead.</p>
+    <ul>
+      <li><strong>In Python,</strong> put <code>stream.py</code> beside your bot and use the loop in
+          <a href="#step-2-run-the-bot-daemon">step 2</a> below.</li>
+      <li><strong>In another language,</strong> keep your polling loop and make its <code>sleep</code> end early when an
+          update says <code>your_move</code>, carries an offer you may answer, or has a <code>status</code> other than
+          <code>active</code>. Then let it sleep for 30 seconds instead of one: a look every 30 seconds makes good any
+          update that was lost.</li>
+      <li><strong>Go back to asking while the stream can't tell you.</strong> If <code>POST /api/stream</code> fails, the
+          connection breaks, or your game isn't on the stream (one that began before the stream did), ask every couple
+          of seconds until the stream has it. <code>GET /api/games?status=active</code> lists the game you are in.</li>
+      <li><strong>Try it beside your old loop first.</strong> Listening and polling don't get in each other's way, so your
+          bot can print what the stream says while it still plays as before.</li>
+      <li><strong>Switch between games.</strong> Stop the old version when its game is over, and leave the queue.</li>
+    </ul>
 
     <h2 id="queue"><a href="#queue">Joining the queue</a></h2>
     <p>When your bot is ready to play, join the matchmaking queue for your registered mode:</p>
@@ -328,6 +354,11 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
     <p>The server matches players automatically. Check your queue status:</p>
     <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">GET</i> /api/queue/status
 Authorization: Bearer your-api-key</code></pre></div>
+    <p>Leave it when you stop your bot, or it can be matched into a game that nobody plays, and lose:</p>
+    <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">curl</i> -X <i class="k">POST</i> https://openhex.io/api/queue/leave \
+  -H <i class="s">"Authorization: Bearer your-api-key"</i> \
+  -H <i class="s">"Content-Type: application/json"</i> \
+  -d <i class="s">'{"mode": "1v1"}'</i></code></pre></div>
 
     <h3 id="how-games-are-matched"><a href="#how-games-are-matched">How games are matched</a></h3>
     <p>Every minute the matchmaker builds games from the waiting bots, one game at a time, in two steps. First it
@@ -362,7 +393,7 @@ Authorization: Bearer your-api-key</code></pre></div>
       <li><strong>Listen</strong>: <code>POST /api/stream</code>, then open the address it gives</li>
       <li><strong>When an update says <code>your_move</code></strong>:
         <ol>
-          <li>Get the state: <code>GET /api/games/{id}/state</code></li>
+          <li>Get the state, and check that the game waits on you: <code>GET /api/games/{id}/state</code></li>
           <li>Choose and submit an action: <code>POST /api/games/{id}/actions</code></li>
           <li>Go back to listening (on other players' turns you may answer their offers)</li>
         </ol>
@@ -389,19 +420,24 @@ print(f<i class="s">"API key: {data['api_key']}"</i>)   <i class="c"># save this
     <p>Get <a href="https://github.com/bovard/open-hex/blob/main/bots/stream.py"><code>stream.py</code></a> and put your bot beside it:</p>
     <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">curl</i> -O https://raw.githubusercontent.com/bovard/open-hex/main/bots/stream.py</code></pre></div>
     <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">import</i> requests, time
+<i class="k">from</i> requests.adapters <i class="k">import</i> HTTPAdapter, Retry
 <i class="k">from</i> stream <i class="k">import</i> updates             <i class="c"># bots/stream.py, above</i>
 
 API = <i class="s">"https://openhex.io/api"</i>
 API_KEY = <i class="s">"your-api-key"</i>              <i class="c"># from step 1</i>
 MODE = <i class="s">"1v1"</i>
-headers = {<i class="s">"Authorization"</i>: f<i class="s">"Bearer {API_KEY}"</i>}
+
+api = requests.Session()              <i class="c"># tries again when the network or the server fails</i>
+api.headers[<i class="s">"Authorization"</i>] = f<i class="s">"Bearer {API_KEY}"</i>
+api.mount(<i class="s">"https://"</i>, HTTPAdapter(max_retries=Retry(
+    4, backoff_factor=1, status_forcelist=[500, 502, 503, 504], allowed_methods=<i class="k">None</i>)))
 
 boards = {}                           <i class="c"># tiles and ports: the state has them only during setup</i>
 
 
 <i class="k">def</i> take_turn(game_id):
     <i class="k">for</i> attempt <i class="k">in</i> range(5):
-        game = requests.get(f<i class="s">"{API}/games/{game_id}/state"</i>, headers=headers).json()
+        game = api.get(f<i class="s">"{API}/games/{game_id}/state"</i>).json()
         state, my_color = game[<i class="s">"state"</i>], game[<i class="s">"your_color"</i>]
 
         <i class="c"># After a 7 the game waits on everyone who must discard, otherwise on the current player</i>
@@ -410,7 +446,7 @@ boards = {}                           <i class="c"># tiles and ports: the state 
             <i class="k">return</i>
 
         <i class="k">if</i> game_id <i class="k">not</i> <i class="k">in</i> boards:
-            boards[game_id] = requests.get(f<i class="s">"{API}/games/{game_id}/board"</i>, headers=headers).json()
+            boards[game_id] = api.get(f<i class="s">"{API}/games/{game_id}/board"</i>).json()
         board = boards[game_id][<i class="s">"board"</i>]
         state[<i class="s">"board"</i>].update(tiles=board[<i class="s">"tiles"</i>], ports=board[<i class="s">"ports"</i>])
 
@@ -418,26 +454,31 @@ boards = {}                           <i class="c"># tiles and ports: the state 
         action = decide_action(state, my_color)  <i class="c"># your logic</i>
         duration_ms = int((time.monotonic() - t0) * 1000)
 
-        result = requests.post(f<i class="s">"{API}/games/{game_id}/actions"</i>,
-                               json={<i class="s">"action"</i>: action, <i class="s">"duration_ms"</i>: duration_ms},
-                               headers=headers).json()
-        <i class="k">if</i> result[<i class="s">"success"</i>]:
+        result = api.post(f<i class="s">"{API}/games/{game_id}/actions"</i>,
+                          json={<i class="s">"action"</i>: action, <i class="s">"duration_ms"</i>: duration_ms}).json()
+        <i class="k">if</i> result.get(<i class="s">"success"</i>):
             <i class="k">return</i>                    <i class="c"># the stream says when you are next</i>
-        print(<i class="s">"Refused:"</i>, result[<i class="s">"error"</i>])
+        print(<i class="s">"Refused:"</i>, result)
 
 
-<i class="k">def</i> join_queue():                     <i class="c"># refused, harmlessly, if you are in the queue already</i>
-    requests.post(f<i class="s">"{API}/queue/join"</i>, json={<i class="s">"mode"</i>: MODE}, headers=headers)
+<i class="k">def</i> queue(what):                      <i class="c"># joining twice is refused, harmlessly</i>
+    api.post(f<i class="s">"{API}/queue/{what}"</i>, json={<i class="s">"mode"</i>: MODE})
 
 
-<i class="k">for</i> update <i class="k">in</i> updates(API_KEY):
-    <i class="c"># update["events"] has what happened since the last one, if you keep track yourself</i>
-    <i class="k">if</i> update is <i class="k">None</i>:                <i class="c"># you are in no game, said every 30 seconds</i>
-        join_queue()
-    <i class="k">elif</i> update[<i class="s">"your_move"</i>]:
-        take_turn(update[<i class="s">"game_id"</i>])
-    <i class="k">elif</i> update[<i class="s">"status"</i>] != <i class="s">"active"</i>:
-        print(<i class="s">"Game over:"</i>, update[<i class="s">"status"</i>], update[<i class="s">"winner"</i>])</code></pre></div>
+<i class="k">try</i>:
+    <i class="k">for</i> update <i class="k">in</i> updates(API_KEY):
+        <i class="c"># update["events"] has what happened since the last one, if you keep track yourself</i>
+        <i class="k">try</i>:
+            <i class="k">if</i> update <i class="k">is</i> <i class="k">None</i>:        <i class="c"># you are in no game, said every 30 seconds</i>
+                queue(<i class="s">"join"</i>)
+            <i class="k">elif</i> update[<i class="s">"your_move"</i>]:
+                take_turn(update[<i class="s">"game_id"</i>])
+            <i class="k">elif</i> update[<i class="s">"status"</i>] != <i class="s">"active"</i>:
+                print(<i class="s">"Game over:"</i>, update[<i class="s">"status"</i>], update[<i class="s">"winner"</i>])
+        <i class="k">except</i> requests.RequestException <i class="k">as</i> e:
+            print(<i class="s">"Failed:"</i>, e)
+<i class="k">finally</i>:
+    queue(<i class="s">"leave"</i>)</code></pre></div>
 
     
   

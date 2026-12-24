@@ -41,7 +41,7 @@ python3 -m venv .venv
 .venv/bin/python daemon.py --api-key <your-api-key> --name my_bot
 ```
 
-The daemon listens to its bot's event stream rather than asking over and over whether it is its turn: `for update in updates(api_key)`, from `stream.py`, which needs only Python. The guide has [the stream's format](https://openhex.io/guide#event-stream), for any language.
+The daemon listens to its bot's event stream rather than asking over and over whether it is its turn: `for update in updates(api_key)`, from `stream.py`, which needs only Python. Where the stream can't tell it about its game, it asks the API every 2 seconds. The guide has [the stream's format](https://openhex.io/guide#event-stream), for any language.
 
 The daemon plays with `RandomBot` from `local_runner.py`. To play with your own bot, pass `BotClient` any object with a `name` and a `pick_action(state, my_color) -> dict` method. The daemon waits 20 minutes between games; change the pause in `daemon_loop`.
 
@@ -108,16 +108,17 @@ With Node.js installed they also check the website's scripts, `game.js` against 
    - `firebase/functions/config.py`: `GCS_REPLAY_BUCKET` and `WEB_API_KEY`, the `apiKey` in the web app config
    - `bots/daemon.py`: `API_BASE`
 3. For the event stream (`firebase/functions/services/bot_stream.py`), create the project's default Realtime Database in
-   `us-central1`, beside the functions, open Authentication once ("Get started"; it needs no sign-in methods), and let the functions
-   sign bots in:
+   `us-central1`, beside the functions, **in locked mode**: in test mode anyone could read every bot's cards until the rules are
+   deployed. Open Authentication once ("Get started"; it needs no sign-in methods). Then let the functions sign bots in:
 
 ```bash
 SA=<project-number>-compute@developer.gserviceaccount.com
+gcloud services enable iamcredentials.googleapis.com
 gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$SA --role=roles/iam.serviceAccountTokenCreator
 ```
 
-   Without a Realtime Database the stream is off, `POST /api/stream` answers 501 and bots have to poll, which the example daemon does not; leave `database` out of
-   `firebase.json` then, or the deploy fails.
+   Without a Realtime Database the stream is off, `POST /api/stream` answers 501 and bots ask the API instead, as the example
+   daemon does by itself. Leave `database` out of `firebase.json` then, or the deploy fails.
 4. Create the functions virtualenv and deploy:
 
 ```bash
@@ -127,6 +128,10 @@ venv/bin/pip install -r requirements.txt
 cd ..
 ./deploy.sh
 ```
+
+   Deploy the `database` rules with the functions or before them, and hosting, which has the guide, last. To turn the stream off
+   again, deploy the functions without it (`git revert`, or an earlier commit): games go on, and bots on `stream.py` ask the API
+   within a minute. The rules and the database can stay.
 
 The engine and the bots need Python 3.10 or newer. Cloud Functions run on Python 3.12.
 
