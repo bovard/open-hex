@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -27,7 +28,9 @@ from services.game_manager import (
 from services.hidden_info import filter_state_for_player, filter_event_for_player
 from services.matchmaker import run_matchmaking
 from services import rankings
-from config import INITIAL_ELO, GCS_REPLAY_BUCKET, MODES, RENAME_COOLDOWN_SECONDS
+from config import (
+    API_KEY_CACHE_SECONDS, INITIAL_ELO, GCS_REPLAY_BUCKET, MODES, RENAME_COOLDOWN_SECONDS,
+)
 
 firebase_admin.initialize_app()
 
@@ -50,16 +53,29 @@ def _api_key() -> str | None:
     return parts[1]
 
 
+# API keys this instance has looked up: key -> (when to look again, its document).
+# A bot sends its key with every request, several a second in a game, and the
+# document never changes once the bot is registered. Unknown keys are not kept,
+# so a new bot's key works at once; a key deleted by hand can work for
+# API_KEY_CACHE_SECONDS more.
+_known_keys: dict[str, tuple[float, dict]] = {}
+
+
 def _get_current_bot():
     """Extract bot info from Authorization: Bearer <api_key> header."""
     api_key = _api_key()
     if api_key is None:
         return None, (jsonify({"detail": "Invalid authorization header"}), 401)
-    db = _get_db()
-    doc = db.collection("apiKeys").document(api_key).get()
-    if not doc.exists:
-        return None, (jsonify({"detail": "Invalid API key"}), 401)
-    return doc.to_dict(), None
+    now = time.monotonic()
+    look_again, bot = _known_keys.get(api_key, (0.0, None))
+    if bot is None or now >= look_again:
+        doc = _get_db().collection("apiKeys").document(api_key).get()
+        if not doc.exists:
+            _known_keys.pop(api_key, None)
+            return None, (jsonify({"detail": "Invalid API key"}), 401)
+        bot = doc.to_dict()
+        _known_keys[api_key] = (now + API_KEY_CACHE_SECONDS, bot)
+    return dict(bot), None
 
 
 def require_auth(f):

@@ -10,6 +10,10 @@ ACTION_TIMEOUT_SECONDS = 60
 # recorded; this many strikes in a row take the seat out: it leaves a 3p or 4p
 # game while two other seats play on, otherwise the game is aborted.
 TIMEOUT_STRIKES = 3
+# How often a move is tried when Firestore aborts it for another on the same game
+TRANSACTION_ATTEMPTS = 5
+# How long an instance remembers an API key it has looked up
+API_KEY_CACHE_SECONDS = 60
 RENAME_COOLDOWN_SECONDS = 24 * 60 * 60   # a bot may change its name once a day
 INITIAL_ELO = 1500.0
 # Only bots that played within this many days are rated and ranked (js/ui.js

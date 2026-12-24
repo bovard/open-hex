@@ -1,5 +1,5 @@
-"""A move and its events are saved together, and on-demand matchmaking is only
-for the emulator.
+"""A move and its events are saved together, a move Firestore aborts is tried
+again, and on-demand matchmaking is only for the emulator.
 
 Needs Flask (firebase/functions/requirements.txt); skipped without it. Run
 from the repository root:
@@ -65,10 +65,10 @@ class SavedMovesTest(unittest.TestCase):
         cls.main = _import_main()
         cls.gm = cls.main.replay_json.__globals__
 
-    def first_move(self, **game):
+    def first_move(self, db_class=_Db, **game):
         board = generate_standard_board(1)
         state = GameState.new_game(GameConfig(num_players=2), board, [PlayerColor.RED, PlayerColor.BLUE])
-        db = _Db({
+        db = db_class({
             "games/g": {"status": "active", "actionCount": 0, "nextEventSeq": 7,
                         "players": [{"botId": "a", "name": "A", "color": "red"},
                                     {"botId": "b", "name": "B", "color": "blue"}], **game},
@@ -100,6 +100,46 @@ class SavedMovesTest(unittest.TestCase):
         wrote, _ = self.first_move()
         self.assertNotIn("games/g/privateEvents/00000007", wrote)
         self.assertIn("games/g/events/00000007", wrote)
+
+    def aborted(self, times):
+        """The first move, its read of the game aborted `times` times: what it saved, its answer, the waits"""
+        aborted = self.gm["Aborted"]
+        tries = []
+
+        class Busy(_Db):
+            def transaction(self):
+                tries.append(1)
+                return self
+
+        def get(ref, transaction=None):
+            if transaction is not None and ref.path == "games/g" and len(tries) <= times:
+                raise aborted("409 Aborted due to cross-transaction contention")
+            return _Snap(ref.db.docs.get(ref.path))
+
+        with mock.patch.object(_Ref, "get", get), mock.patch.object(self.gm["time"], "sleep") as sleep:
+            try:
+                wrote, r = self.first_move(db_class=Busy, privateEvents=True)
+            finally:
+                self.tries, self.waits = len(tries), [c.args[0] for c in sleep.call_args_list]
+        return wrote, r
+
+    def test_an_aborted_move_is_tried_again(self):
+        wrote, r = self.aborted(2)
+        self.assertEqual(self.tries, 3)
+        self.assertEqual([e["seq"] for e in r["events"]], [7])
+        self.assertEqual(wrote["games/g"]["actionCount"], 1)
+        self.assertEqual(len(self.waits), 2)
+        self.assertLess(sum(self.waits), 0.3 + 1e-9)
+
+    def test_a_move_is_not_tried_for_ever(self):
+        with self.assertRaises(self.gm["Aborted"]):
+            self.aborted(99)
+        self.assertEqual(self.tries, 5)
+        self.assertLessEqual(sum(self.waits), 1.5)
+
+    def test_a_move_that_goes_through_is_made_once(self):
+        self.aborted(0)
+        self.assertEqual((self.tries, self.waits), (1, []))
 
     def test_matchmaking_on_demand_only_in_the_emulator(self):
         with mock.patch.object(self.main, "run_matchmaking", return_value=["g1"]) as run:
