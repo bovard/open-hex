@@ -23,6 +23,7 @@ from openhex.engine import is_player_trade
 from openhex.json_codec import _action_from_json, _action_to_json, _event_to_json, _config_from_json, _board_from_json, _event_from_json, game_log_to_json, resolve_action_indices
 
 import config as cfg
+from services import bot_stream
 from services.rankings import lineup_id
 from services.hidden_info import filter_event_for_player, public_event
 
@@ -63,13 +64,18 @@ def _engine_rng(engine_seed: str, action_count: int) -> random.Random:
     return random.Random(f"{engine_seed}:{action_count}")
 
 
-def load_state_json(game_id: str, game: dict, db=None) -> str:
-    """The game's full state as JSON text, from the private document."""
+def load_state(game_id: str, game: dict, db=None) -> tuple[str, int | None]:
+    """The game's full state as JSON text, from the private document, and the
+    `seq` of the last event it has in it (-1: none yet; None until the next
+    move of a game from before it was saved)."""
     db = db or _get_db()
     snap = _private_state_ref(db.collection("games").document(game_id)).get()
-    if snap.exists and snap.to_dict().get("stateJson"):
-        return snap.to_dict()["stateJson"]
-    return game["stateJson"]
+    private = snap.to_dict() if snap.exists else {}
+    return private.get("stateJson") or game["stateJson"], private.get("seq")
+
+
+def load_state_json(game_id: str, game: dict, db=None) -> str:
+    return load_state(game_id, game, db)[0]
 
 
 def event_docs(game_id: str, game: dict, after: int = -1, db=None) -> list[dict]:
@@ -133,12 +139,14 @@ def create_game(mode: str, bot_ids: list[str], seed: int | None = None) -> str:
 
     game_id = uuid.uuid4().hex[:16]
 
-    # Look up bot names for denormalization
+    # Look up bot names for denormalization, and how each wants its coordinates
     bot_names = {}
+    formats = {}
     for bid in bot_ids:
         doc = db.collection("bots").document(bid).get()
-        if doc.exists:
-            bot_names[bid] = doc.to_dict().get("name", "?")
+        bot = doc.to_dict() if doc.exists else {}
+        bot_names[bid] = bot.get("name", "?")
+        formats[bid] = bot.get("coordinateFormat", "coordinates")
 
     players = []
     for seat, (bot_id, color) in enumerate(zip(seated, shuffled_colors)):
@@ -176,14 +184,22 @@ def create_game(mode: str, bot_ids: list[str], seed: int | None = None) -> str:
         "seed": seed,
         "engineSeed": _new_engine_seed(),
         "stateJson": json.dumps(to_json(state)),
+        "seq": -1,
+        "coordinateFormats": formats,
     })
     batch.commit()
+    bot_stream.send(game_id, game_doc, formats, [], _to_act(state))
     return game_id
 
 
 # ---------------------------------------------------------------------------
 # Action processing
 # ---------------------------------------------------------------------------
+
+def _to_act(state: GameState) -> list[str]:
+    """The colors the game waits on, none once it is won."""
+    return [] if state.winner is not None else [c.value for c in state.players_to_act()]
+
 
 def _log_action(db, game_id: str, bot_id: str, bot_name: str,
                 action_dict: dict, success: bool, error: str | None = None,
@@ -207,14 +223,16 @@ def _retry_aborted(transact):
     """Run a transaction again when Firestore aborts it because another one
     holds the game (two seats answering an offer at once, or a move beside the
     timeout check). The library runs it again only when the commit is aborted,
-    not when a read inside it is, which is where these end. An aborted
+    not when a read inside it is, and without waiting, so the rivals often
+    meet again until it gives up with a ValueError. An aborted
     transaction wrote nothing, and each run reads the game afresh, so the move
     is checked against the game as the other one left it."""
     for attempt in range(cfg.TRANSACTION_ATTEMPTS):
         try:
             return transact()
-        except Aborted:
-            if attempt == cfg.TRANSACTION_ATTEMPTS - 1:
+        except (Aborted, ValueError) as e:
+            aborted = isinstance(e, Aborted) or isinstance(e.__cause__, Aborted)
+            if not aborted or attempt == cfg.TRANSACTION_ATTEMPTS - 1:
                 raise
             # A random part of 0.1 s, 0.2 s, 0.4 s...: two that met don't meet again
             time.sleep(random.uniform(0.25, 1) * 0.1 * 2 ** attempt)
@@ -286,6 +304,7 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
         action_count = game["actionCount"]
         seed = private.get("seed", game.get("seed"))
         engine_seed = private.get("engineSeed") or _new_engine_seed()
+        formats = private.get("coordinateFormats")
         engine = OpenHexEngine(rng=_engine_rng(engine_seed, action_count))
         result = engine.execute_action(state, action)
 
@@ -379,6 +398,8 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
             "seed": seed,
             "engineSeed": engine_seed,
             "stateJson": json.dumps(to_json(new_state)),
+            "seq": update["nextEventSeq"] - 1,
+            **({"coordinateFormats": formats} if formats else {}),
         })
         # The events commit with the state they lead to: whoever sees a game
         # finished can read every one of its events.
@@ -394,6 +415,9 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
             "events": event_entries,
             "error": None,
             "_log": ("ok", action_dict_copy, seat_name),
+            "_send": {"game": {**game, **update}, "formats": formats, "events": event_data_list,
+                      "to_act": _to_act(new_state),
+                      "just_left": bot_id if action.type == "leaveGame" else None},
             "_completed": status == "completed",
             "_game_id": game_id,
             "_winner_bot_id": winner_bot_id,
@@ -401,6 +425,11 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
         }
 
     result = _retry_aborted(lambda: _transact(db.transaction()))
+
+    # Tell the seats' bots first: they are waiting for it
+    sent = result.pop("_send", None)
+    if sent:
+        bot_stream.send(game_id, **sent)
 
     # Write the action log outside the transaction (non-critical)
     log_info = result.pop("_log", None)
@@ -668,18 +697,21 @@ def check_timeouts() -> int:
         winner_bot_id = best["botId"]
         winner_name = best["name"]
 
-        game_ref.update({
+        ending = {
             "status": "aborted",
             "winnerBotId": winner_bot_id,
             "winnerName": winner_name,
             "completedAt": _now_iso(),
             "actionDeadline": None,
             "timeoutStrikes": strikes,
-        })
-
+        }
+        private = _private_state_ref(game_ref).get()
+        game_ref.update(ending)
         _update_records(game_id)
         _update_head_to_head(game_id)
         _save_replay_to_gcs(game_id)
+        formats = private.to_dict().get("coordinateFormats") if private.exists else None
+        bot_stream.send(game_id, {**game, **ending}, formats, [], [])
         count += 1
 
     return count

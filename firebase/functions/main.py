@@ -23,11 +23,11 @@ from openhex.json_codec import (
 )
 
 from services.game_manager import (
-    process_action, check_timeouts, create_game, _now_iso, load_state_json, event_docs, replay_json,
+    process_action, check_timeouts, create_game, _now_iso, load_state, event_docs, replay_json,
 )
-from services.hidden_info import filter_state_for_player, filter_event_for_player
+from services.hidden_info import event_for_bot, filter_state_for_player
 from services.matchmaker import run_matchmaking
-from services import rankings
+from services import bot_stream, rankings
 from config import (
     API_KEY_CACHE_SECONDS, INITIAL_ELO, GCS_REPLAY_BUCKET, MODES, RENAME_COOLDOWN_SECONDS,
 )
@@ -297,6 +297,20 @@ def get_head_to_head(bot_id):
 
 
 # ---------------------------------------------------------------------------
+# The event stream
+# ---------------------------------------------------------------------------
+
+@app.route("/api/stream", methods=["POST"])
+@require_auth
+def open_stream(bot):
+    """The address this bot listens to for its games, good for an hour
+    (services/bot_stream.py)."""
+    if not bot_stream.enabled():
+        return jsonify({"detail": "This server has no event stream"}), 501
+    return jsonify(bot_stream.sign_in(bot["botId"]))
+
+
+# ---------------------------------------------------------------------------
 # Queue endpoints
 # ---------------------------------------------------------------------------
 
@@ -441,8 +455,8 @@ def get_game_state(bot, game_id):
     if bot_color is None:
         return jsonify({"detail": "You are not in this game"}), 403
 
-    state_json = json.loads(load_state_json(game_id, game, db))
-    filtered = filter_state_for_player(state_json, bot_color)
+    state_text, seq = load_state(game_id, game, db)
+    filtered = filter_state_for_player(json.loads(state_text), bot_color)
 
     # Strip static board data after setup phase
     strip_static_board(filtered)
@@ -458,6 +472,7 @@ def get_game_state(bot, game_id):
     return jsonify({
         "game": _build_game_info(game_id, game),
         "state": filtered,
+        "seq": seq,   # of the last event in this state
         "your_color": bot_color,
     })
 
@@ -527,12 +542,8 @@ def get_game_events(bot, game_id):
     coord_fmt = bot.get("coordinateFormat", "coordinates")
     entries = []
     for edata in event_docs(game_id, game, after=after, db=db):
-        event = json.loads(edata["eventJson"])
-        filtered = filter_event_for_player(event, bot_color)
-        if coord_fmt == "indices":
-            convert_event_to_indices(filtered)
-        convert_event_field_names(filtered)
-        entries.append({"seq": edata["seq"], "event": filtered})
+        event = event_for_bot(json.loads(edata["eventJson"]), bot_color, coord_fmt)
+        entries.append({"seq": edata["seq"], "event": event})
 
     return jsonify({"events": entries})
 

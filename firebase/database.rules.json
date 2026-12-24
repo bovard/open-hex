@@ -1,0 +1,12 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    // A bot's own updates (services/bot_stream.py): its uid is its bot id, and only the server writes
+    "bot-streams": {
+      "$botId": {
+        ".read": "auth !== null && auth.uid === $botId"
+      }
+    }
+  }
+}

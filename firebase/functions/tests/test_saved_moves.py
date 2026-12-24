@@ -8,6 +8,7 @@ from the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import unittest
@@ -86,8 +87,24 @@ class SavedMovesTest(unittest.TestCase):
         self.assertEqual(set(wrote), {"games/g", "games/g/private/state",
                                       "games/g/events/00000007", "games/g/privateEvents/00000007"})
         self.assertEqual(wrote["games/g"]["nextEventSeq"], 8)
+        self.assertEqual(wrote["games/g/private/state"]["seq"], 7)
         self.assertEqual([e["seq"] for e in r["events"]], [7])
         self.assertEqual(set(r), {"success", "events", "error"})
+
+    def test_the_state_says_the_last_event_in_it(self):
+        self.main._known_keys["key"] = (float("inf"), {"botId": "a"})
+        self.addCleanup(self.main._known_keys.clear)
+        wrote, _ = self.first_move()
+        players = [{"botId": "a", "name": "A", "color": "red"}, {"botId": "b", "name": "B", "color": "blue"}]
+        docs = {"games/g": {"mode": "1v1", "status": "active", "players": players, "nextEventSeq": 9},
+                "games/g/private/state": wrote["games/g/private/state"]}
+        def seq():
+            with mock.patch.object(self.main, "_get_db", return_value=_Db(docs)):
+                return self.main.app.test_client().get(
+                    "/api/games/g/state", headers={"Authorization": "Bearer key"}).get_json()["seq"]
+        self.assertEqual(seq(), 7)   # its own, whatever the game's document says a moment later
+        del docs["games/g/private/state"]["seq"]
+        self.assertIsNone(seq())
 
     def test_the_public_copy_hides_what_the_private_one_holds(self):
         with mock.patch.dict(self.gm, public_event=lambda e: {"type": e["type"]}):
@@ -122,6 +139,16 @@ class SavedMovesTest(unittest.TestCase):
             finally:
                 self.tries, self.waits = len(tries), [c.args[0] for c in sleep.call_args_list]
         return wrote, r
+
+    def test_a_commit_the_library_gave_up_on_is_tried_again(self):
+        gave_up = ValueError("Failed to commit transaction in 5 attempts.")
+        gave_up.__cause__ = self.gm["Aborted"]("409")
+        for error, tries in ((gave_up, 3), (ValueError("not a number"), 1)):
+            transact = mock.Mock(side_effect=[error, error, "made"])
+            with self.subTest(error=error), mock.patch.object(self.gm["time"], "sleep"), \
+                    contextlib.suppress(ValueError):
+                self.assertEqual(self.gm["_retry_aborted"](transact), "made")
+            self.assertEqual(transact.call_count, tries)
 
     def test_an_aborted_move_is_tried_again(self):
         wrote, r = self.aborted(2)
