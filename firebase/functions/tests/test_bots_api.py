@@ -123,6 +123,8 @@ def _stub_modules() -> dict[str, types.ModuleType]:
     storage = module("google.cloud.storage", Client=object)
     firestore_v1 = module("google.cloud.firestore_v1", FieldFilter=object)
     cloud = module("google.cloud", storage=storage, firestore_v1=firestore_v1)
+    exceptions = module("google.api_core.exceptions", Aborted=type("Aborted", (Exception,), {}))
+    api_core = module("google.api_core", exceptions=exceptions)
     return {
         "firebase_admin": module("firebase_admin", initialize_app=lambda *a, **k: None,
                                  firestore=firestore),
@@ -132,7 +134,9 @@ def _stub_modules() -> dict[str, types.ModuleType]:
         "firebase_functions.https_fn": https_fn,
         "firebase_functions.scheduler_fn": scheduler_fn,
         "firebase_functions.options": options,
-        "google": module("google", cloud=cloud),
+        "google": module("google", cloud=cloud, api_core=api_core),
+        "google.api_core": api_core,
+        "google.api_core.exceptions": exceptions,
         "google.cloud": cloud,
         "google.cloud.storage": storage,
         "google.cloud.firestore_v1": firestore_v1,
@@ -167,6 +171,7 @@ class UpdateBotTest(unittest.TestCase):
         patcher = mock.patch.object(self.main, "_get_db", return_value=self.db)
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.main._known_keys.clear()
         self.client = self.main.app.test_client()
 
     def register(self, name, mode="1v1", **extra):
@@ -285,6 +290,51 @@ class UpdateBotTest(unittest.TestCase):
                               headers={"Authorization": f"Bearer {key}"})
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.db.data["bots"][bot_id]["name"], "mine")
+
+    def me(self, key):
+        return self.client.get("/api/bots/me", headers={"Authorization": f"Bearer {key}"})
+
+    def test_a_key_is_looked_up_once_a_minute(self):
+        bot_id, key = self.register("mine")
+        looked_up = []
+        get = _DocRef.get
+
+        def counted(ref):
+            if ref.id == key:
+                looked_up.append(ref.id)
+            return get(ref)
+
+        clock = [1000.0]
+        with mock.patch.object(_DocRef, "get", counted), \
+                mock.patch.object(self.main.time, "monotonic", lambda: clock[0]):
+            for _ in range(5):
+                self.assertEqual(self.me(key).get_json()["id"], bot_id)
+            self.assertEqual(len(looked_up), 1)
+            clock[0] += self.main.API_KEY_CACHE_SECONDS
+            self.assertEqual(self.me(key).status_code, 200)
+            self.assertEqual(len(looked_up), 2)
+
+    def test_a_deleted_key_stops_working_within_the_minute(self):
+        _, key = self.register("mine")
+        clock = [1000.0]
+        with mock.patch.object(self.main.time, "monotonic", lambda: clock[0]):
+            self.assertEqual(self.me(key).status_code, 200)
+            del self.db.data["apiKeys"][key]
+            clock[0] += self.main.API_KEY_CACHE_SECONDS
+            self.assertEqual(self.me(key).status_code, 401)
+            self.assertNotIn(key, self.main._known_keys)
+
+    def test_an_unknown_key_is_not_remembered(self):
+        bot_id, key = self.register("mine")
+        doc = self.db.data["apiKeys"].pop(key)
+        self.assertEqual(self.me(key).status_code, 401)
+        self.db.data["apiKeys"][key] = doc
+        self.assertEqual(self.me(key).get_json()["id"], bot_id)
+
+    def test_each_key_is_its_own_bot(self):
+        a, key_a = self.register("one_bot")
+        b, key_b = self.register("another")
+        self.assertEqual([self.me(k).get_json()["id"] for k in (key_a, key_b, key_a, key_b)], [a, b, a, b])
 
     def test_needs_a_valid_key(self):
         self.register("mine")

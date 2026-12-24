@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import random
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from firebase_admin import firestore
+from google.api_core.exceptions import Aborted
 from google.cloud.firestore_v1 import FieldFilter
 
 from google.cloud import storage as gcs
@@ -201,6 +203,23 @@ def _log_action(db, game_id: str, bot_id: str, bot_name: str,
     db.collection("games").document(game_id).collection("actionLog").add(entry)
 
 
+def _retry_aborted(transact):
+    """Run a transaction again when Firestore aborts it because another one
+    holds the game (two seats answering an offer at once, or a move beside the
+    timeout check). The library runs it again only when the commit is aborted,
+    not when a read inside it is, which is where these end. An aborted
+    transaction wrote nothing, and each run reads the game afresh, so the move
+    is checked against the game as the other one left it."""
+    for attempt in range(cfg.TRANSACTION_ATTEMPTS):
+        try:
+            return transact()
+        except Aborted:
+            if attempt == cfg.TRANSACTION_ATTEMPTS - 1:
+                raise
+            # A random part of 0.1 s, 0.2 s, 0.4 s...: two that met don't meet again
+            time.sleep(random.uniform(0.25, 1) * 0.1 * 2 ** attempt)
+
+
 def process_action(game_id: str, bot_id: str, action_dict: dict,
                     *, duration_ms: int | None = None, auto: bool = False) -> dict:
     """Process a submitted action using a Firestore transaction for concurrency.
@@ -381,8 +400,7 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
             "_duration_ms": duration_ms,
         }
 
-    transaction = db.transaction()
-    result = _transact(transaction)
+    result = _retry_aborted(lambda: _transact(db.transaction()))
 
     # Write the action log outside the transaction (non-critical)
     log_info = result.pop("_log", None)
