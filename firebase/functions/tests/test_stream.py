@@ -1,0 +1,366 @@
+"""The event stream: what each seat is sent (services/bot_stream.py), and the
+example client that follows it (bots/stream.py), against a small local server.
+
+The server's half needs Flask (firebase/functions/requirements.txt); skipped
+without it. Run from the repository root:
+    python3 -m unittest discover -s firebase/functions/tests -t firebase/functions
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import itertools
+import json
+import sys
+import threading
+import types
+import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from openhex import PlayerColor
+from tests import test_leaving, test_saved_moves
+from tests.test_bots_api import _FakeDb, _import_main, flask
+from tests.test_trading import main_phase
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bots"))
+import stream  # noqa: E402
+
+RED, BLUE, WHITE = ({"botId": b, "name": b.upper(), "color": c, "seat": i}
+                    for i, (b, c) in enumerate((("a", "red"), ("b", "blue"), ("c", "white"))))
+FORMATS = {"a": "coordinates", "b": "indices", "c": "coordinates"}
+
+
+def event(seq, **fields):
+    return {"seq": seq, "eventJson": json.dumps(fields), "actionJson": None, "createdAt": "now"}
+
+
+@unittest.skipIf(flask is None, "Flask is not installed")
+class StreamCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.main = _import_main()
+        cls.stream = cls.main.bot_stream
+        cls.gm = cls.main.replay_json.__globals__
+
+    def setUp(self):
+        """The stream on, `self.sent` what the database was given, in order."""
+        self.sent = []
+        self.database = mock.MagicMock()
+        self.database.reference.return_value.update.side_effect = lambda d: self.sent.append(d)
+        self.auth = mock.MagicMock()
+        self.auth.create_custom_token.side_effect = lambda bot_id: f"custom-{bot_id}".encode()
+        self.requests = mock.MagicMock()
+        app = types.SimpleNamespace(options={"databaseURL": "https://streams.example"})
+        patcher = mock.patch.multiple(self.stream, _app=app, db=self.database, auth=self.auth,
+                                      requests=self.requests)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def send(self, events=(), to_act=(), just_left=None, **game):
+        game = {"mode": "3p", "status": "active", "players": [RED, BLUE, WHITE], "turnNumber": 4,
+                "currentPlayerColor": "red", "actionDeadline": "soon",
+                "nextEventSeq": events[-1]["seq"] + 1 if events else 0, **game}
+        self.stream.send("g", game, FORMATS, list(events), list(to_act), just_left)
+        return self.sent[-1] if self.sent else None
+
+
+class WhatEachSeatIsSent(StreamCase):
+    def test_a_new_game_takes_the_place_of_the_last_one(self):
+        sent = self.send(to_act=["red"])
+        self.assertEqual(set(sent), {"a", "b", "c"})   # everything under each bot
+        update = json.loads(sent["a"]["g"]["start"])
+        self.assertEqual((update["game_id"], update["seq"], update["events"], update["mode"]),
+                         ("g", -1, [], "3p"))
+        self.assertEqual(update["players"], [RED, BLUE, WHITE])
+        self.assertEqual([json.loads(sent[b]["g"]["start"])["your_move"] for b in "abc"],
+                         [True, False, False])
+
+    def test_a_move_adds_one_update_to_each_seat(self):
+        sent = self.send([event(8, type="diceRolled", player="red"),
+                          event(9, type="resourcesProduced", production={})], to_act=["red"])
+        self.assertEqual(set(sent), {"a/g/00009", "b/g/00009", "c/g/00009"})
+        update = json.loads(sent["c/g/00009"])
+        self.assertEqual(update["events"], [{"seq": 8, "event": {"type": "diceRolled", "player": "red"}},
+                                            {"seq": 9, "event": {"type": "resourcesProduced", "production": {}}}])
+        self.assertEqual({k: update[k] for k in ("status", "seq", "your_color", "your_move",
+                                                 "current_player_color", "turn_number", "action_deadline", "winner")},
+                         {"status": "active", "seq": 9, "your_color": "white", "your_move": False,
+                          "current_player_color": "red", "turn_number": 4, "action_deadline": "soon", "winner": None})
+
+    def test_hidden_cards_go_to_the_seats_that_may_see_them(self):
+        sent = self.send([event(0, type="resourceStolen", player="red", target="blue", resource="ore"),
+                          event(1, type="devCardBought", player="red", card="knight")])
+        seen = {b: [e["event"] for e in json.loads(sent[f"{b}/g/00001"])["events"]] for b in "abc"}
+        self.assertEqual({b: ("resource" in s, "card" in c) for b, (s, c) in seen.items()},
+                         {"a": (True, True), "b": (True, False), "c": (False, False)})
+
+    def test_each_bot_gets_its_own_coordinates(self):
+        corner = {"x": 0, "y": 0, "z": 1}
+        sent = self.send([event(0, type="robberMoved", player="red", location={"x": 0, "y": 0, "z": 0}),
+                          event(1, type="cityBuilt", player="red", vertex=corner)])
+        moved, built = (e["event"] for e in json.loads(sent["a/g/00001"])["events"])
+        self.assertEqual((moved["hex"], built["vertex"]), ({"x": 0, "y": 0, "z": 0}, corner))
+        moved, built = (e["event"] for e in json.loads(sent["b/g/00001"])["events"])
+        self.assertTrue(isinstance(moved["hex"], int) and isinstance(built["vertex"], int), (moved, built))
+
+    def test_everyone_who_owes_a_discard_is_told(self):
+        sent = self.send([event(0, type="diceRolled", player="red")], to_act=["blue", "white"])
+        self.assertEqual([json.loads(sent[f"{b}/g/00000"])["your_move"] for b in "abc"], [False, True, True])
+
+    def test_a_seat_that_leaves_is_told_once(self):
+        sent = self.send([event(5, type="playerLeft", player="red")], to_act=["blue"],
+                         just_left="a", leftBotIds=["a"])
+        self.assertEqual([json.loads(sent[f"{b}/g/00005"])["status"] for b in "abc"], ["left", "active", "active"])
+        sent = self.send([event(6, type="diceRolled", player="blue")], to_act=["blue"], leftBotIds=["a"])
+        self.assertEqual(set(sent), {"b/g/00006", "c/g/00006"})
+
+    def test_a_game_from_before_the_stream_is_not_sent(self):
+        self.stream.send("g", {}, None, [], [])
+        self.assertEqual(self.sent, [])
+
+    def test_a_database_that_fails_does_not_fail_the_move(self):
+        self.database.reference.return_value.update.side_effect = OSError("no answer")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.send([event(0, type="diceRolled", player="red")])
+        self.assertIn("no answer", out.getvalue())
+
+
+class WhenItIsSent(StreamCase):
+    """Game creation, moves and time-outs all send."""
+    make = test_saved_moves.SavedMovesTest.first_move
+
+    def test_a_move_is_sent_once_it_has_committed(self):
+        committed = []
+
+        class Db(test_saved_moves._Db):
+            def set(self, ref, data):
+                super().set(ref, data)
+                committed.append(ref.path)
+            update = set
+
+        self.database.reference.return_value.update.side_effect = \
+            lambda d: self.sent.append((d, len(committed)))
+        private = {"seed": 1, "engineSeed": "s", "coordinateFormats": FORMATS}
+        real = Db.__init__
+
+        def init(db, docs):
+            docs["games/g/private/state"].update(private)
+            real(db, docs)
+        with mock.patch.object(Db, "__init__", init):
+            wrote, r = self.make(db_class=Db, privateEvents=True)
+        (sent, before), = self.sent
+        self.assertEqual(before, len(committed))
+        self.assertEqual(set(sent), {"a/g/00007", "b/g/00007"})
+        self.assertEqual([json.loads(sent[f"{b}/g/00007"])["your_move"] for b in "ab"], [True, False])
+        self.assertEqual(json.loads(sent["a/g/00007"])["events"][0]["event"], r["events"][0]["event"])
+        self.assertEqual(wrote["games/g/private/state"]["coordinateFormats"], FORMATS)   # kept for the next move
+
+    def test_a_refused_move_is_not_sent(self):
+        docs = {"games/g": {"status": "completed", "actionCount": 0, "players": [RED, BLUE]},
+                "games/g/private/state": {"coordinateFormats": FORMATS}}
+        with mock.patch.dict(self.gm, _get_db=lambda: test_saved_moves._Db(docs)):
+            self.assertFalse(self.gm["process_action"]("g", "a", {"type": "rollDice"})["success"])
+        self.assertEqual(self.sent, [])
+
+    def test_a_created_game_is_sent_to_its_bots(self):
+        db = mock.MagicMock()
+        db.collection.return_value.document.return_value.get.return_value = mock.Mock(
+            exists=True, to_dict=lambda: {"name": "x", "coordinateFormat": "indices"})
+        with mock.patch.dict(self.gm, _get_db=lambda: db):
+            game_id = self.gm["create_game"]("1v1", ["a", "b"], seed=3)
+        sent, = self.sent
+        starts = {b: json.loads(sent[b][game_id]["start"]) for b in "ab"}
+        self.assertEqual(sorted(u["your_move"] for u in starts.values()), [False, True])
+        private = db.batch.return_value.set.call_args_list[1].args[1]
+        self.assertEqual(private["coordinateFormats"], {"a": "indices", "b": "indices"})
+
+    def test_a_game_aborted_for_its_time_outs_says_so(self):
+        strike = test_leaving.StrikeOut()
+        strike.gm = test_leaving._import_game_manager()
+        with mock.patch.object(strike.gm.bot_stream, "send") as send:
+            strike.check_timeouts(main_phase(colors=(PlayerColor.RED, PlayerColor.BLUE)), {"bot-red": 2})
+        (game_id, game, _, events, to_act), = [c.args for c in send.call_args_list]
+        self.assertEqual((game_id, game["status"], game["winnerBotId"], events, to_act),
+                         ("g", "aborted", "bot-blue", [], []))
+        sent = self.send(status="aborted", winnerBotId="b", nextEventSeq=12)
+        update = json.loads(sent["a/g/end"])
+        self.assertEqual((update["status"], update["seq"], update["your_move"], update["winner"]),
+                         ("aborted", 11, False, BLUE))
+
+
+class SigningIn(StreamCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(self.main, "_get_db", return_value=_FakeDb())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.main._known_keys.clear()
+        self.client = self.main.app.test_client()
+        body = self.client.post("/api/bots", json={"name": "listener", "mode": "1v1"}).get_json()
+        self.bot_id, self.key = body["bot"]["id"], body["api_key"]
+
+    def open(self, key=None):
+        return self.client.post("/api/stream", headers={"Authorization": f"Bearer {key or self.key}"})
+
+    def test_a_key_opens_its_own_bots_stream(self):
+        self.requests.post.return_value.json.return_value = {"idToken": "signed.in", "expiresIn": "3600"}
+        r = self.open()
+        self.assertEqual(r.get_json(), {
+            "url": f"https://streams.example/bot-streams/{self.bot_id}.json?auth=signed.in", "expires_in": 3600})
+        self.assertEqual(self.requests.post.call_args.kwargs["json"]["token"], f"custom-{self.bot_id}")
+
+    def test_an_unknown_key_opens_none(self):
+        self.assertEqual(self.open("nope").status_code, 401)
+        self.auth.create_custom_token.assert_not_called()
+
+    def test_a_server_without_the_database_says_so(self):
+        with mock.patch.object(self.stream, "_app", None):
+            self.assertEqual(self.open().status_code, 503)
+            self.send([event(0, type="diceRolled", player="red")])
+        self.assertEqual(self.sent, [])
+
+
+# ---------------------------------------------------------------------------
+# The example client
+# ---------------------------------------------------------------------------
+
+def update(seq, *seqs, game="g", status="active", your_move=False):
+    return {"game_id": game, "status": status, "seq": seq, "your_move": your_move,
+            "events": [{"seq": n, "event": {"type": f"e{n}"}} for n in seqs]}
+
+
+def put(path, data):
+    return "put", json.dumps({"path": path, "data": data})
+
+
+def patch(**updates):
+    return "patch", json.dumps({"path": "/", "data": {f"g/{k}": json.dumps(u) for k, u in updates.items()}})
+
+
+class FollowingTheStream(unittest.TestCase):
+    def follow(self, *connections, record=(), state=None, n=1, sign_in=200):
+        """The first n updates the client gives, each connection sending its messages and ending."""
+        self.asked, left = [], iter(connections)
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(handler, status, body=b"{}"):
+                handler.send_response(status)
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def do_POST(handler):
+                self.asked.append(handler.path)
+                handler.answer(sign_in, json.dumps({"url": f"{base}/listen"}).encode())
+
+            def do_GET(handler):
+                if handler.path == "/listen":
+                    return handler.answer(200, "".join(
+                        f"event: {kind}\ndata: {data}\n\n" for kind, data in next(left, ())).encode())
+                self.asked.append(handler.path)
+                after = int(handler.path.partition("after=")[2] or 0)
+                handler.answer(200, json.dumps(state if handler.path.endswith("/state") else {"events": [
+                    {"seq": s, "event": {"type": f"e{s}"}} for s in record if s > after]}).encode())
+
+            def log_message(handler, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        base = f"http://127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(stream.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            return list(itertools.islice(stream.updates("key", base), n))
+
+    def seqs(self, updates):
+        return [[e["seq"] for e in u["events"]] for u in updates]
+
+    def test_the_game_so_far_then_each_move(self):
+        got = self.follow([
+            put("/", {"g": {"start": json.dumps(update(-1)), "00001": json.dumps(update(1, 0, 1, your_move=True)),
+                            "00002": json.dumps(update(2, 2))}}),
+            ("keep-alive", "null"),
+            patch(**{"00003": update(3, 3, your_move=True)}),
+            put("/g/00004", json.dumps(update(4, 4)))], n=3)
+        self.assertEqual(self.seqs(got), [[0, 1, 2], [3], [4]])
+        self.assertEqual([u["your_move"] for u in got], [False, True, False])   # the newest word counts
+        self.assertEqual(self.asked, ["/stream"])
+
+    def test_events_the_stream_missed_are_asked_for(self):
+        got = self.follow([put("/", {"g": {"start": json.dumps(update(-1))}}), patch(**{"00000": update(0, 0)}),
+                           patch(**{"00003": update(3, 3)})], record=[1, 2, 3, 4], n=3)
+        self.assertEqual(self.seqs(got), [[], [0], [1, 2, 3]])
+        self.assertEqual(self.asked, ["/stream", "/games/g/events?after=0"])
+
+    def test_an_update_that_comes_late_is_left_out(self):
+        got = self.follow([patch(**{"00001": update(1, 1)}), patch(**{"00000": update(0, 0, your_move=True)}),
+                           patch(**{"00002": update(2, 2)})], record=[0, 1], n=2)
+        self.assertEqual(self.seqs(got), [[0, 1], [2]])
+
+    def test_connecting_again_repeats_no_event(self):
+        so_far = {"start": json.dumps(update(-1)), "00000": json.dumps(update(0, 0))}
+        for ending in ([("auth_revoked", "credential is no longer valid")], [("cancel", "null")], []):
+            with self.subTest(ending=ending):
+                got = self.follow([put("/", {"g": so_far}), *ending],
+                                  [put("/", {"g": {**so_far, "00001": json.dumps(update(1, 1))}})], n=2)
+                self.assertEqual(self.seqs(got), [[0], [1]])
+                self.assertEqual(self.asked, ["/stream"] * 2)
+
+    def test_a_game_gone_quiet_is_looked_at(self):
+        alive = ("keep-alive", "null")
+
+        def quiet(state, status="active", me="blue", n=2):
+            return self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), alive, alive],
+                               record=[0, 1], n=n, state={"your_color": me, "state": state, "game": {
+                                   "status": status, "current_player_color": "red", "turn_number": 3,
+                                   "action_deadline": "soon", "winner": None}})[-1]
+
+        # The update that said it was red's move was lost
+        got = quiet({}, me="red")
+        self.assertEqual((got["your_move"], got["seq"], self.seqs([got]), got["turn_number"]), (True, 1, [[1]], 3))
+        self.assertEqual(self.asked, ["/stream", "/games/g/events?after=0", "/games/g/state"])
+        self.assertFalse(quiet({})["your_move"])
+        self.assertTrue(quiet({"pendingAction": {"type": "discardResources", "players": {"blue": 4}}})["your_move"])
+        self.assertEqual(quiet({}, status="completed")["status"], "completed")
+        self.assertEqual(quiet({"leftPlayers": ["blue"]})["status"], "left")
+
+    def test_a_game_is_not_looked_at_while_it_goes_on_nor_once_it_is_over(self):
+        alive = ("keep-alive", "null")
+        self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0))}}), alive, patch(**{"00001": update(1, 1)}), alive,
+                     patch(**{"end": update(1, status="aborted")}), alive, alive,
+                     put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=4)
+        self.assertEqual(self.asked, ["/stream"])
+
+    def test_a_games_end_and_the_next_game(self):
+        got = self.follow([put("/", {"g": {"00000": json.dumps(update(0, 0)),
+                                           "end": json.dumps(update(0, status="aborted"))}}),
+                           put("/", None),
+                           put("/", {"h": {"start": json.dumps(update(-1, game="h"))}})], n=2)
+        self.assertEqual([(u["game_id"], u["status"]) for u in got], [("g", "aborted"), ("h", "active")])
+
+    def test_a_wrong_key_is_the_callers_to_fix(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.follow([], sign_in=401)
+
+    def test_a_stream_that_refuses_or_ends_at_once_is_opened_again_after_a_wait(self):
+        refused = urllib.error.HTTPError("https://streams.example/x", 401, "expired", None, None)
+        answers = iter([refused, [], [], [{"g": json.dumps(update(0, 0))}]])
+
+        def messages(url):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return iter(answer)
+        with mock.patch.object(stream, "_messages", messages), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(stream, "_call", return_value={"url": "x"}), \
+                mock.patch.object(stream.time, "sleep") as sleep:
+            self.assertEqual(next(stream.updates("key", "https://api.example"))["seq"], 0)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
+
+
+if __name__ == "__main__":
+    unittest.main()

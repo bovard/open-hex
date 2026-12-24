@@ -114,6 +114,7 @@ def _stub_modules() -> dict[str, types.ModuleType]:
         Query=types.SimpleNamespace(DESCENDING="DESCENDING", ASCENDING="ASCENDING"),
         transactional=lambda f: f,
     )
+    auth, database = module("firebase_admin.auth"), module("firebase_admin.db")
     https_fn = module("firebase_functions.https_fn", on_request=passthrough,
                       Request=object, Response=object)
     scheduler_fn = module("firebase_functions.scheduler_fn", on_schedule=passthrough,
@@ -126,9 +127,14 @@ def _stub_modules() -> dict[str, types.ModuleType]:
     exceptions = module("google.api_core.exceptions", Aborted=type("Aborted", (Exception,), {}))
     api_core = module("google.api_core", exceptions=exceptions)
     return {
+        # No Realtime Database: the event stream is off (tests/test_stream.py turns it on)
         "firebase_admin": module("firebase_admin", initialize_app=lambda *a, **k: None,
-                                 firestore=firestore),
+                                 get_app=lambda *a: types.SimpleNamespace(options={}),
+                                 firestore=firestore, auth=auth, db=database),
         "firebase_admin.firestore": firestore,
+        "firebase_admin.auth": auth,
+        "firebase_admin.db": database,
+        "requests": module("requests"),
         "firebase_functions": module("firebase_functions", https_fn=https_fn,
                                      scheduler_fn=scheduler_fn, options=options),
         "firebase_functions.https_fn": https_fn,
@@ -145,11 +151,11 @@ def _stub_modules() -> dict[str, types.ModuleType]:
 
 def _import_main():
     names = list(_stub_modules()) + ["main", "services", "services.game_manager",
-                                     "services.matchmaker", "services.hidden_info"]
+                                     "services.matchmaker", "services.hidden_info", "services.bot_stream"]
     saved = {n: sys.modules.get(n) for n in names}
     try:
         sys.modules.update(_stub_modules())
-        for n in ("main", "services.game_manager", "services.matchmaker"):
+        for n in ("main", "services.game_manager", "services.matchmaker", "services.bot_stream"):
             sys.modules.pop(n, None)
         return importlib.import_module("main")
     finally:

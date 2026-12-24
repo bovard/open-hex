@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 
+from openhex.json_codec import convert_event_field_names, convert_event_to_indices
+
 
 def filter_state_for_player(state_json: dict, player_color: str) -> dict:
     """Return a copy of state_json with opponent hands/dev cards hidden."""
@@ -54,3 +56,12 @@ def filter_event_for_player(event_json: dict, player_color: str | None) -> dict:
             filtered.pop("resource", None)
 
     return filtered
+
+
+def event_for_bot(event_json: dict, player_color: str, coordinate_format: str) -> dict:
+    """An event as the API gives it to a seat's bot: its hidden information
+    removed, in the bot's coordinate format, with the API's field names."""
+    event = filter_event_for_player(event_json, player_color)
+    if coordinate_format == "indices":
+        convert_event_to_indices(event)
+    return convert_event_field_names(event)

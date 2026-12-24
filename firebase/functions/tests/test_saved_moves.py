@@ -8,6 +8,7 @@ from the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import unittest
@@ -122,6 +123,16 @@ class SavedMovesTest(unittest.TestCase):
             finally:
                 self.tries, self.waits = len(tries), [c.args[0] for c in sleep.call_args_list]
         return wrote, r
+
+    def test_a_commit_the_library_gave_up_on_is_tried_again(self):
+        gave_up = ValueError("Failed to commit transaction in 5 attempts.")
+        gave_up.__cause__ = self.gm["Aborted"]("409")
+        for error, tries in ((gave_up, 3), (ValueError("not a number"), 1)):
+            transact = mock.Mock(side_effect=[error, error, "made"])
+            with self.subTest(error=error), mock.patch.object(self.gm["time"], "sleep"), \
+                    contextlib.suppress(ValueError):
+                self.assertEqual(self.gm["_retry_aborted"](transact), "made")
+            self.assertEqual(transact.call_count, tries)
 
     def test_an_aborted_move_is_tried_again(self):
         wrote, r = self.aborted(2)

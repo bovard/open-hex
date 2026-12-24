@@ -25,14 +25,15 @@ from openhex.json_codec import (
 from services.game_manager import (
     process_action, check_timeouts, create_game, _now_iso, load_state_json, event_docs, replay_json,
 )
-from services.hidden_info import filter_state_for_player, filter_event_for_player
+from services.hidden_info import event_for_bot, filter_state_for_player
 from services.matchmaker import run_matchmaking
-from services import rankings
+from services import bot_stream, rankings
 from config import (
     API_KEY_CACHE_SECONDS, INITIAL_ELO, GCS_REPLAY_BUCKET, MODES, RENAME_COOLDOWN_SECONDS,
 )
 
 firebase_admin.initialize_app()
+bot_stream.start()
 
 app = Flask(__name__)
 
@@ -297,6 +298,20 @@ def get_head_to_head(bot_id):
 
 
 # ---------------------------------------------------------------------------
+# The event stream
+# ---------------------------------------------------------------------------
+
+@app.route("/api/stream", methods=["POST"])
+@require_auth
+def open_stream(bot):
+    """The address this bot listens to for its games, good for an hour
+    (services/bot_stream.py)."""
+    if not bot_stream.enabled():
+        return jsonify({"detail": "This server has no event stream"}), 503
+    return jsonify(bot_stream.sign_in(bot["botId"]))
+
+
+# ---------------------------------------------------------------------------
 # Queue endpoints
 # ---------------------------------------------------------------------------
 
@@ -527,12 +542,8 @@ def get_game_events(bot, game_id):
     coord_fmt = bot.get("coordinateFormat", "coordinates")
     entries = []
     for edata in event_docs(game_id, game, after=after, db=db):
-        event = json.loads(edata["eventJson"])
-        filtered = filter_event_for_player(event, bot_color)
-        if coord_fmt == "indices":
-            convert_event_to_indices(filtered)
-        convert_event_field_names(filtered)
-        entries.append({"seq": edata["seq"], "event": filtered})
+        event = event_for_bot(json.loads(edata["eventJson"]), bot_color, coord_fmt)
+        entries.append({"seq": edata["seq"], "event": event})
 
     return jsonify({"events": entries})
 

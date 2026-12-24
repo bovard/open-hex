@@ -11,7 +11,7 @@ OpenHex is an open standard for hex-based trading and building games, with a ref
 | [`SPEC.md`](SPEC.md) | The specification: JSON formats for game configuration, state, actions and events, hidden information, the 1v1 variant and the game log format |
 | [`firebase/functions/openhex/`](firebase/functions/openhex/) | Reference engine (standard library only) and [`schema.json`](firebase/functions/openhex/schema.json), the JSON Schema for the spec |
 | [`firebase/`](firebase/) | Ladder server: Cloud Functions for the bot REST API and matchmaking, Firestore rules, and the website |
-| [`bots/`](bots/) | Example clients: `local_runner.py` plays games on your machine, `daemon.py` plays on the ladder |
+| [`bots/`](bots/) | Example clients: `local_runner.py` plays games on your machine, `daemon.py` plays on the ladder, `stream.py` follows a bot's games |
 | [`examples/`](examples/) | A sample game state and a sample 1v1 game log |
 
 ## Play on the hosted ladder
@@ -40,6 +40,8 @@ python3 -m venv .venv
 .venv/bin/pip install requests
 .venv/bin/python daemon.py --api-key <your-api-key> --name my_bot
 ```
+
+The daemon listens to its bot's event stream rather than asking over and over whether it is its turn: `for update in updates(api_key)`, from `stream.py`, which needs only Python. The guide has [the stream's format](https://openhex.io/guide#event-stream), for any language.
 
 The daemon plays with `RandomBot` from `local_runner.py`. To play with your own bot, pass `BotClient` any object with a `name` and a `pick_action(state, my_color) -> dict` method. The daemon waits 20 minutes between games; change the pause in `daemon_loop`.
 
@@ -103,9 +105,20 @@ With Node.js installed they also check the website's scripts, `game.js` against 
 2. Point the code at your project:
    - `firebase/.firebaserc`: project ID
    - `firebase/public/js/ui.js`: the web app config at the top of the file
-   - `firebase/functions/config.py`: `GCS_REPLAY_BUCKET`
+   - `firebase/functions/config.py`: `GCS_REPLAY_BUCKET` and `WEB_API_KEY`, the `apiKey` in the web app config
    - `bots/daemon.py`: `API_BASE`
-3. Create the functions virtualenv and deploy:
+3. For the event stream (`firebase/functions/services/bot_stream.py`), create the project's default Realtime Database in
+   `us-central1`, beside the functions, open Authentication once ("Get started"; it needs no sign-in methods), and let the functions
+   sign bots in:
+
+```bash
+SA=<project-number>-compute@developer.gserviceaccount.com
+gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$SA --role=roles/iam.serviceAccountTokenCreator
+```
+
+   Without a Realtime Database the stream is off, `POST /api/stream` answers 503 and bots have to poll; leave `database` out of
+   `firebase.json` then, or the deploy fails.
+4. Create the functions virtualenv and deploy:
 
 ```bash
 cd firebase/functions

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenHex bot daemon — polls for games and plays them through the OpenHex API.
+"""OpenHex bot daemon: follows the event stream and plays its games through the OpenHex API.
 
 Usage:
     python daemon.py --api-key <key> --name my_bot
@@ -26,6 +26,7 @@ from openhex import GameState, PlayerColor, from_json
 from openhex.types import HexPoint, Terrain
 
 from local_runner import Bot, RandomBot
+from stream import updates
 
 
 def _h(h: HexPoint) -> dict:
@@ -159,17 +160,6 @@ class BotClient:
                           json={"mode": "1v1"}, headers=self.headers)
         return r
 
-    def leave_queue(self):
-        r = requests.post(f"{API_BASE}/api/queue/leave",
-                          json={"mode": "1v1"}, headers=self.headers)
-        return r
-
-    def get_active_games(self) -> list[dict]:
-        r = _request_with_retry("GET", f"{API_BASE}/api/games",
-                                params={"status": "active"}, headers=self.headers)
-        r.raise_for_status()
-        return r.json()
-
     def get_state(self, game_id: str) -> dict:
         r = _request_with_retry("GET", f"{API_BASE}/api/games/{game_id}/state",
                                 headers=self.headers)
@@ -190,208 +180,99 @@ class BotClient:
 # Daemon loop
 # ---------------------------------------------------------------------------
 
-def play_game(client: BotClient, game_id: str):
-    """Play through a game until completion."""
-    gs = client.get_state(game_id)
-    my_color = gs["your_color"]
-    print(f"  Playing as {my_color}", flush=True)
+MAX_FAILURES = 20   # in a row, on one move: after that, wait for the server to make it
 
-    max_actions = 2000
-    action_count = 0
-    consecutive_failures = 0
-    network_errors = 0
 
-    while action_count < max_actions:
+def take_turn(client: BotClient, game_id: str) -> None:
+    """Make the move the game waits on, if it waits on this bot."""
+    failures = 0
+    while failures < MAX_FAILURES:
+        gs = client.get_state(game_id)
+        if gs["game"]["status"] != "active":
+            return
+        my_color = PlayerColor(gs["your_color"])
+        state_json = _restore_board(game_id, _api_to_internal_names(gs["state"]), client.headers)
+        state = from_json(_fix_filtered_state(state_json), GameState)
+        if my_color not in state.players_to_act():
+            return
+
+        t0 = time.monotonic()
         try:
-            gs = client.get_state(game_id)
+            action = _discard(state, my_color) or client.bot.pick_action(state, my_color)
         except Exception as e:
-            network_errors += 1
-            if network_errors > 10:
-                print(f"  Too many network errors ({network_errors}), abandoning game", flush=True)
-                return None
-            print(f"  get_state error: {e}, retrying in 5s...", flush=True)
-            time.sleep(5)
-            continue
+            print(f"    Bot error: {e}", flush=True)
+            action = {"type": "endTurn"}
+        duration_ms = int((time.monotonic() - t0) * 1000)
 
-        network_errors = 0  # reset on success
-        game_info = gs["game"]
-
-        if game_info["status"] != "active":
-            winner = game_info.get("winner")
-            winner_name = winner["name"] if winner else "?"
-            print(f"  Game over! Winner: {winner_name}", flush=True)
-            return game_info
-
-        current_color = game_info["current_player_color"]
-        state_json = gs["state"]
-        pending = state_json.get("pendingAction")
-
-        # Handle discards (might need to act even when not current player)
-        if pending and pending.get("type") == "discardResources":
-            discard_players = pending.get("players", {})
-            if my_color in discard_players:
-                state = from_json(_fix_filtered_state(_restore_board(game_id, _api_to_internal_names(state_json), client.headers)), GameState)
-                player = state.get_player(PlayerColor(my_color))
-                hand_list = []
-                for r, n in player.hand.items():
-                    hand_list.extend([r] * n)
-                random.shuffle(hand_list)
-                to_discard = hand_list[:discard_players[my_color]]
-                rm = {}
-                for r in to_discard:
-                    rm[r.value] = rm.get(r.value, 0) + 1
-                try:
-                    result = client.submit_action(game_id, {"type": "discardResources", "resources": rm})
-                    if result["success"]:
-                        print(f"    [{action_count}] discardResources", flush=True)
-                except Exception as e:
-                    print(f"    [{action_count}] discardResources network error: {e}", flush=True)
-                action_count += 1
-                continue
-            # Not our discard — wait
-            time.sleep(1)
-            continue
-
-        # Not our turn — wait
-        if current_color != my_color:
-            time.sleep(1)
-            continue
-
-        state = from_json(_fix_filtered_state(_restore_board(game_id, _api_to_internal_names(state_json), client.headers)), GameState)
-
-        try:
-            t0 = time.monotonic()
-            action = client.bot.pick_action(state, PlayerColor(my_color))
-            duration_ms = int((time.monotonic() - t0) * 1000)
-        except Exception as e:
-            print(f"    [{action_count}] Bot error: {e}", flush=True)
-            consecutive_failures += 1
-            if consecutive_failures > 20:
-                print(f"  Too many failures, aborting game", flush=True)
-                return None
-            # Fallback: try endTurn if dice already rolled
-            if state.dice is not None and state.pending_action is None:
-                try:
-                    fb = client.submit_action(game_id, {"type": "endTurn"})
-                    if fb["success"]:
-                        print(f"    [{action_count}] endTurn (bot-error fallback)", flush=True)
-                        consecutive_failures = 0
-                except Exception:
-                    pass
-            action_count += 1
-            time.sleep(2)
-            continue
-
-        try:
-            result = client.submit_action(game_id, action, duration_ms=duration_ms)
-        except Exception as e:
-            print(f"    [{action_count}] submit error: {e}", flush=True)
-            consecutive_failures += 1
-            if consecutive_failures > 20:
-                print(f"  Too many failures, aborting game", flush=True)
-                return None
-            action_count += 1
-            time.sleep(2)
-            continue
-
+        result = client.submit_action(game_id, action, duration_ms=duration_ms)
+        if not result["success"] and action["type"] in ("moveRobber", "playKnight"):
+            action, result = _try_every_hex(client, game_id, state, action, result)
         if result["success"]:
-            extra = ""
-            if action["type"] == "rollDice":
-                for ev in result.get("events", []):
-                    e = ev.get("event", {})
-                    if e.get("type") == "diceRoll":
-                        extra = f" -> {e.get('diceTotal')}"
-            print(f"    [{action_count}] {action['type']}{extra}", flush=True)
-            action_count += 1
-            consecutive_failures = 0
-        else:
-            error_msg = result.get("error", "")
-            consecutive_failures += 1
-            if consecutive_failures <= 5:
-                print(f"    [{action_count}] FAILED {action['type']} - {error_msg}", flush=True)
+            print(f"    {action['type']}", flush=True)
+            return
+        failures += 1
+        print(f"    FAILED {action['type']} - {result.get('error', '')}", flush=True)
+        if state.dice is not None and state.pending_action is None:
+            if client.submit_action(game_id, {"type": "endTurn"})["success"]:
+                print("    endTurn (fallback)", flush=True)
+                return
 
-            # Robber fallback: try all hexes (friendly robber may reject many)
-            if action["type"] in ("moveRobber", "playKnight") and "robber" in error_msg.lower():
-                # Sort: desert first, then hexes with no adjacent buildings, then rest
-                def _robber_priority(t):
-                    if t.terrain == Terrain.DESERT:
-                        return 0
-                    has_building = any(
-                        state.board.building_at(v) is not None
-                        for v in t.location.vertices()
-                    )
-                    return 2 if has_building else 1
-                sorted_tiles = sorted(state.board.tiles, key=_robber_priority)
-                for tile in sorted_tiles:
-                    if tile.location == state.board.robber:
-                        continue
-                    fb = dict(action)
-                    fb["location"] = _h(tile.location)
-                    try:
-                        fb_result = client.submit_action(game_id, fb)
-                        if fb_result["success"]:
-                            print(f"    [{action_count}] {action['type']} (robber fallback)", flush=True)
-                            consecutive_failures = 0
-                            break
-                    except Exception:
-                        break
-            elif state.dice is not None and state.pending_action is None:
-                try:
-                    fb = client.submit_action(game_id, {"type": "endTurn"})
-                    if fb["success"]:
-                        print(f"    [{action_count}] endTurn (fallback)", flush=True)
-                        consecutive_failures = 0
-                except Exception:
-                    pass
 
-            if consecutive_failures > 20:
-                print(f"  Too many failures, aborting game", flush=True)
-                return None
-            action_count += 1
+def _discard(state: GameState, my_color: PlayerColor) -> dict | None:
+    """A random discard, if a 7 asks this bot for one."""
+    pending = state.pending_action
+    if pending is None or pending.type != "discardResources":
+        return None
+    hand = [r for r, n in state.get_player(my_color).hand.items() for _ in range(n)]
+    resources: dict[str, int] = {}
+    for r in random.sample(hand, pending.players[my_color]):
+        resources[r.value] = resources.get(r.value, 0) + 1
+    return {"type": "discardResources", "resources": resources}
 
-    print(f"  Reached max actions ({max_actions})", flush=True)
-    return None
+
+def _try_every_hex(client: BotClient, game_id: str, state: GameState, action: dict, result: dict):
+    """The robber on the first hex the server takes (a friendly robber refuses
+    many): the desert, then hexes without buildings, then the rest."""
+    def order(tile):
+        if tile.terrain == Terrain.DESERT:
+            return 0
+        return 2 if any(state.board.building_at(v) is not None for v in tile.location.vertices()) else 1
+
+    for tile in sorted(state.board.tiles, key=order):
+        if "robber" not in (result.get("error") or "").lower():
+            break
+        if tile.location != state.board.robber:
+            action = {**action, "location": _h(tile.location)}
+            result = client.submit_action(game_id, action)
+            if result["success"]:
+                break
+    return action, result
 
 
 def daemon_loop(client: BotClient):
-    """Main daemon: join queue, wait for match, play, repeat. Never exits."""
+    """Main daemon: join the queue, play the game it is matched into, repeat. Never exits."""
     print(f"Starting daemon for {client.bot.name}", flush=True)
-
-    backoff = 0
-    while True:
+    client.join_queue()   # refused, which is fine, if the bot is in a game or the queue already
+    playing = None
+    for update in updates(client.api_key, f"{API_BASE}/api"):
+        game_id = update["game_id"]
         try:
-            # Check for active game first
-            games = client.get_active_games()
-            if games:
-                game_id = games[0]["id"]
-                print(f"\nFound active game: {game_id}", flush=True)
-                play_game(client, game_id)
-                backoff = 0
-                print(f"Sleeping 20 min before next game...", flush=True)
+            if update["status"] == "active":
+                if game_id != playing:
+                    playing = game_id
+                    print(f"\nGame {game_id}: playing {update['your_color']}", flush=True)
+                if update["your_move"]:
+                    take_turn(client, game_id)
+            elif game_id == playing:
+                playing = None
+                winner = (update["winner"] or {}).get("name", "?")
+                print(f"  Game over ({update['status']}). Winner: {winner}", flush=True)
+                print("Sleeping 20 min before next game...", flush=True)
                 time.sleep(1200)
-                continue
-
-            # Join queue
-            r = client.join_queue()
-            if r.status_code == 200:
-                print("Joined queue, waiting for match...", flush=True)
-            elif r.status_code == 409:
-                pass  # Already queued or in game
-            else:
-                print(f"Queue join error: {r.status_code} {r.text}", flush=True)
-
-            backoff = 0
-            # Wait for matchmaking cron (runs every 1 min)
-            time.sleep(10)
-
-        except KeyboardInterrupt:
-            print("\nShutting down.", flush=True)
-            return
-        except Exception as e:
-            backoff = min(backoff + 1, len(RETRY_DELAYS) - 1)
-            delay = RETRY_DELAYS[backoff]
-            print(f"\nDaemon error: {e}, restarting in {delay}s...", flush=True)
-            time.sleep(delay)
+                client.join_queue()
+        except requests.RequestException as e:
+            # The server makes the move once its time is up, and the stream says so
+            print(f"  Network error: {e}", flush=True)
 
 
 # ---------------------------------------------------------------------------
