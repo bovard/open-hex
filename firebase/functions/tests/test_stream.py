@@ -503,6 +503,18 @@ class TheDaemon(unittest.TestCase):
             daemon.daemon_loop(bot)
         self.assertEqual(bot.join_queue.call_count, 2)
 
+    def test_it_leaves_the_queue_as_it_is_stopped(self):
+        def stopped(*a):
+            yield None
+            raise KeyboardInterrupt
+        for answer in (None, daemon.requests.ConnectionError("down")):   # stopped all the same
+            bot = mock.MagicMock()
+            bot.leave_queue.side_effect = answer
+            with mock.patch.object(daemon, "updates", stopped), contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises(KeyboardInterrupt):
+                daemon.daemon_loop(bot)
+            bot.leave_queue.assert_called_once_with()
+
     def test_a_move_the_server_failed_is_tried_again(self):
         tries = mock.MagicMock(side_effect=[daemon.requests.HTTPError("500"), False, True])
         with mock.patch.object(daemon, "_try_turn", tries), mock.patch.object(daemon.time, "sleep"), \

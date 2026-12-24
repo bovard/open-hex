@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import signal
 import sys
 import time
 
@@ -161,6 +162,9 @@ class BotClient:
         if r.status_code not in (200, 409):   # 409: it is in the queue already
             print(f"  Queue: HTTP {r.status_code} {r.text[:200]}", flush=True)
 
+    def leave_queue(self):
+        requests.post(f"{API_BASE}/api/queue/leave", json={"mode": "1v1"}, headers=self.headers, timeout=10)
+
     def get_state(self, game_id: str) -> dict:
         r = _request_with_retry("GET", f"{API_BASE}/api/games/{game_id}/state",
                                 headers=self.headers)
@@ -261,8 +265,18 @@ def _try_every_hex(client: BotClient, game_id: str, state: GameState, action: di
 
 
 def daemon_loop(client: BotClient):
-    """Main daemon: queue, play the game the bot is matched into, repeat. Never exits."""
+    """Main daemon: queue, play the game the bot is matched into, repeat, until it is stopped."""
     print(f"Starting daemon for {client.bot.name}", flush=True)
+    try:
+        _follow(client)
+    finally:   # or it is matched into a game nobody plays
+        try:
+            client.leave_queue()
+        except requests.RequestException as e:
+            print(f"  Still in the queue: {e}", flush=True)
+
+
+def _follow(client: BotClient):
     playing = None
     rest_until = 0.0
     for update in updates(client.api_key, f"{API_BASE}/api"):
@@ -298,6 +312,7 @@ def main():
 
     bot = RandomBot(args.name)
     client = BotClient(args.api_key, bot)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())   # stopped as Ctrl-C stops it, by leaving the queue
     daemon_loop(client)
 
 
