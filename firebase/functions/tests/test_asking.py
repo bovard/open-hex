@@ -99,6 +99,8 @@ class TheLimit(AskingCase):
     def test_no_more_are_saved_than_the_most(self):
         self.look()
         self.seconds += 3600
+        self.assertEqual(self.looks_left(), 20)
+        self.seconds += 3600
         self.move()
         self.assertEqual(self.looks_left(), 20)
 
