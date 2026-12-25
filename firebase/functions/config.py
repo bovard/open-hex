@@ -25,6 +25,12 @@ ASKS_SAVED = 40
 SECONDS_PER_ASK = 5
 ASKS_PER_MOVE = 3
 ASKS_AFTER_REFUSAL = 3   # saved up before a bot that was refused is answered again
+# Refused moves, and whatever else a bot sends, and new bots from one address
+# (services/sending.py): so many of each saved up, and one more every so many seconds
+IDLE_SENDS_SAVED = 20
+SECONDS_PER_IDLE_SEND = 3
+NEW_BOTS_SAVED = 10
+SECONDS_PER_NEW_BOT = 6 * 60
 RENAME_COOLDOWN_SECONDS = 24 * 60 * 60   # a bot may change its name once a day
 INITIAL_ELO = 1500.0
 # Only bots that played within this many days are rated and ranked (js/ui.js

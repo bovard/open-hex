@@ -28,7 +28,7 @@ from openhex.dice import BalancedDice
 from openhex.json_codec import _action_from_json
 from openhex.state import DiceResult
 from openhex.types import DiceMode, Edge, Resource, TERRAIN_RESOURCE
-from tests.test_bots_api import _FakeDb, _import_main, _stub_modules, flask
+from tests.test_bots_api import _FakeDb, _import_main, _stub_modules, flask, nobody_counted
 from tests.test_trading import main_phase
 
 RED, BLUE, WHITE, ORANGE = PlayerColor.RED, PlayerColor.BLUE, PlayerColor.WHITE, PlayerColor.ORANGE
@@ -498,6 +498,7 @@ class LeftGamesHoldNoBotBack(unittest.TestCase):
 
     def setUp(self):
         self.db = _FakeDb()
+        nobody_counted(self.main)
         patcher = mock.patch.object(self.main, "_get_db", return_value=self.db)
         patcher.start()
         self.addCleanup(patcher.stop)

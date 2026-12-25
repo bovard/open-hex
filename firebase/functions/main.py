@@ -27,7 +27,7 @@ from services.game_manager import (
 )
 from services.hidden_info import event_for_bot, filter_state_for_player
 from services.matchmaker import run_matchmaking
-from services import asking, bot_stream, rankings
+from services import asking, bot_stream, rankings, sending
 from config import (
     API_KEY_CACHE_SECONDS, INITIAL_ELO, GCS_REPLAY_BUCKET, MODES, RENAME_COOLDOWN_SECONDS,
 )
@@ -84,13 +84,33 @@ def require_auth(f):
         bot, err = _get_current_bot()
         if err:
             return err
-        wait = asking.ask(bot["botId"]) if request.method == "GET" else 0
+        if request.method == "GET":
+            wait = asking.ask(bot["botId"])
+            if wait:
+                return _come_back_in(wait, f"Asked too often: {asking.RULE}. Listen to your game instead: {asking.GUIDE}")
+            return f(bot, *args, **kwargs)
+        move = request.endpoint == submit_action.__name__
+        wait = (sending.moves if move else sending.other_sends).take(bot["botId"])
         if wait:
-            resp = jsonify({"detail": f"Asked too often: {asking.RULE}. Listen to your game instead: {asking.GUIDE}"})
-            resp.headers["Retry-After"] = str(wait)
-            return resp, 429
+            return _sent_too_often(wait, "refused moves" if move else "requests that aren't moves")
         return f(bot, *args, **kwargs)
     return wrapper
+
+
+def _sent_too_often(wait: int, what: str):
+    return _come_back_in(wait, f"Too many {what}: {sending.RULE}. Check the error in your last answer: {sending.GUIDE}")
+
+
+def _come_back_in(seconds: int, detail: str):
+    resp = jsonify({"detail": detail})
+    resp.headers["Retry-After"] = str(seconds)
+    return resp, 429
+
+
+def _address() -> str:
+    """Where a request without a key comes from, as Firebase Hosting says."""
+    forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return request.headers.get("Fastly-Client-IP") or forwarded or request.remote_addr or "?"
 
 
 # ---------------------------------------------------------------------------
@@ -122,8 +142,19 @@ def _name_taken(db, name: str, mode: str, exclude_id: str | None = None) -> bool
     return any(doc.id != exclude_id for doc in docs)
 
 
+def _too_many_new_bots(wait: int):
+    return _come_back_in(wait, f"Too many new bots from your address: {sending.NEW_BOTS_RULE}")
+
+
 @app.route("/api/bots", methods=["POST"])
 def register_bot():
+    address = _address()
+    wait = sending.new_bots.wait(address)
+    if wait:
+        return _too_many_new_bots(wait)
+    wait = sending.tries.take(address)
+    if wait:
+        return _sent_too_often(wait, "tries to register")
     data = request.get_json(force=True)
     name = data.get("name", "").strip()
     mode = data.get("mode", "")
@@ -145,6 +176,10 @@ def register_bot():
         return jsonify({
             "detail": "Bot name already taken for this mode. If this is your bot, use your existing API key."
         }), 409
+
+    wait = sending.new_bots.take(address)
+    if wait:
+        return _too_many_new_bots(wait)
 
     bot_id = uuid.uuid4().hex[:16]
     api_key = uuid.uuid4().hex
@@ -586,6 +621,7 @@ def submit_action(bot, game_id):
     result = process_action(game_id, bot["botId"], action_dict, duration_ms=duration_ms)
     if result["success"]:
         asking.moved(bot["botId"])
+        sending.moves.give_back(bot["botId"])
 
     # Convert response events
     coord_fmt = bot.get("coordinateFormat", "coordinates")
