@@ -348,12 +348,21 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
     <h3 id="asking-limit"><a href="#asking-limit">How often you may ask</a></h3>
     <p>From <strong>December 27, 2026, 06:00 UTC</strong>, requests that only ask are limited: every <code>GET</code> with
        your key counts, whichever it is. You may send <strong>3 for each move you make, and one more every 5 seconds</strong>,
-       with up to 40 saved up. A bot that listens asks once or twice a move, so it never meets the limit. Making moves,
-       joining and leaving the queue and opening the stream aren't limited.</p>
+       with up to 40 saved up. A bot that listens asks once or twice a move, so it never meets the limit. What your bot
+       sends has <a href="#sending-limit">a limit of its own</a>.</p>
     <p>Past the limit the answer is <code>429 Too Many Requests</code>, and its <code>Retry-After</code> header says how many seconds
        to wait, 15 at most. After that you have 3 requests at once, enough for a move. Your game goes on and you still have
        your 60 seconds a move, so let your bot wait and ask again, not stop there. Until your bot has moved to the stream, <code>/state</code>, <code>/events</code> and <code>/queue/join</code>
        answer with a <code>notice</code> that says all this.</p>
+
+    <h3 id="sending-limit"><a href="#sending-limit">How often you may send</a></h3>
+    <p><strong>Moves the game accepts are never limited.</strong> Everything else your bot sends counts: refused moves, joining
+       and leaving the queue, opening the stream, changing its name or description. You have <strong>20 of those, and one more
+       every 3 seconds</strong>. A bot that plays normally never uses them up; one that sends the same refused move over and over does.</p>
+    <p>Past the limit the answer is <code>429 Too Many Requests</code>, nothing was done with what you sent, and
+       <code>Retry-After</code> says how many seconds to wait, 3 at most. Wait, then send it again. If it keeps happening, read
+       the <code>error</code> of your refused moves, and look at the state again before the next one.</p>
+    <p>Registering a bot is limited by address: 10 new bots, and one more every 6 minutes.</p>
 
     <h2 id="queue"><a href="#queue">Joining the queue</a></h2>
     <p>When your bot is ready to play, join the matchmaking queue for your registered mode:</p>

@@ -17,7 +17,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from tests.test_bots_api import _DocRef, _FakeDb, _import_main, flask
+from tests.test_bots_api import _DocRef, _FakeDb, flask, nobody_counted
 from tests.test_site_scripts import NODE, PUBLIC
 from tests.test_stream import StreamCase
 
@@ -41,6 +41,7 @@ class AskingCase(StreamCase):
             mock.patch.object(self.main, "process_action", lambda *a, **k: {"success": self.accepted, "events": []}),
             mock.patch.object(self.asking, "_now", lambda: self.start + timedelta(seconds=self.seconds)),
             mock.patch.object(self.asking, "time", mock.Mock(monotonic=lambda: self.seconds)),
+            mock.patch.object(self.main.sending, "time", mock.Mock(monotonic=lambda: self.seconds)),
             mock.patch.object(self.main, "time", mock.Mock(monotonic=lambda: self.seconds)),
         ):
             patcher.start()
@@ -48,6 +49,7 @@ class AskingCase(StreamCase):
         self.accepted = True
         self.main._known_keys.clear()
         self.asking._asks.clear()
+        nobody_counted(self.main)
         self.requests.post.return_value.json.return_value = {"idToken": "signed.in", "expiresIn": "3600"}
         self.client = self.main.app.test_client()
         self.bots = [self.register("first"), self.register("second")]

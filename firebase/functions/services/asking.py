@@ -1,8 +1,8 @@
 """Bots that ask for their game over and over instead of listening to it
 (services/bot_stream.py): what they are told, and the limit on asking.
 
-A bot may ask (any GET with its key) twice for each move it makes, and once
-more every SECONDS_PER_ASK seconds, with up to ASKS_SAVED of those saved up.
+A bot may ask (any GET with its key) ASKS_PER_MOVE times for each move it makes,
+and once more every SECONDS_PER_ASK seconds, with up to ASKS_SAVED saved up.
 One that listens asks about once a move, so it never meets the limit; one that
 only asks can still finish its games, slowly. Each instance counts for itself,
 and a bot's moves and asks reach them at random: ASKS_PER_MOVE and ASKS_SAVED

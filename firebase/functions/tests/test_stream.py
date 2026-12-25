@@ -23,7 +23,7 @@ from unittest import mock
 
 from openhex import PlayerColor
 from tests import test_leaving, test_saved_moves
-from tests.test_bots_api import _FakeDb, _import_main, flask
+from tests.test_bots_api import _FakeDb, _import_main, flask, nobody_counted
 from tests.test_trading import main_phase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bots"))
@@ -216,6 +216,7 @@ class SigningIn(StreamCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.main._known_keys.clear()
+        nobody_counted(self.main)
         self.client = self.main.app.test_client()
         body = self.client.post("/api/bots", json={"name": "listener", "mode": "1v1"}).get_json()
         self.bot_id, self.key = body["bot"]["id"], body["api_key"]

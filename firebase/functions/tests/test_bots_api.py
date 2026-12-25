@@ -150,12 +150,13 @@ def _stub_modules() -> dict[str, types.ModuleType]:
 
 def _import_main():
     names = list(_stub_modules()) + ["main", "services", "services.game_manager",
-                                     "services.matchmaker", "services.hidden_info", "services.bot_stream", "services.asking"]
+                                     "services.matchmaker", "services.hidden_info", "services.bot_stream", "services.asking",
+                                     "services.sending"]
     saved = {n: sys.modules.get(n) for n in names}
     try:
         sys.modules.update(_stub_modules())
         for n in ("main", "services.game_manager", "services.matchmaker", "services.bot_stream",
-                  "services.asking"):
+                  "services.asking", "services.sending"):
             sys.modules.pop(n, None)
         return importlib.import_module("main")
     finally:
@@ -166,6 +167,12 @@ def _import_main():
                 sys.modules[n] = m
 
 
+def nobody_counted(main):
+    """No bot or address has sent anything yet: the tests share one server and one address."""
+    main.sending.idle_sends._left.clear()
+    main.sending.new_bots._left.clear()
+
+
 @unittest.skipIf(flask is None, "Flask is not installed")
 class UpdateBotTest(unittest.TestCase):
     @classmethod
@@ -174,6 +181,7 @@ class UpdateBotTest(unittest.TestCase):
 
     def setUp(self):
         self.db = _FakeDb()
+        nobody_counted(self.main)
         patcher = mock.patch.object(self.main, "_get_db", return_value=self.db)
         patcher.start()
         self.addCleanup(patcher.stop)
