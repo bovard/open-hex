@@ -1,6 +1,6 @@
 """Moves and requests that can't be read, or that name a place that isn't on
-the board: each is refused with a reason, never a server error, and never taken
-for another place.
+the board: each is refused with a reason, not answered with a server error, and
+never taken for another place.
 
 Needs Flask (firebase/functions/requirements.txt); skipped without it. Run
 from the repository root:
@@ -9,6 +9,7 @@ from the repository root:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import random
 import unittest
@@ -18,13 +19,17 @@ from openhex import (
     Action, GameConfig, GameState, OpenHexEngine, PlayerColor, from_json, generate_standard_board, to_json,
 )
 from openhex.json_codec import EDGE_INDEX_TABLE, VERTEX_INDEX_TABLE, normalize_action_fields
+from openhex.state import PendingAction
 from openhex.types import Edge, VertexPoint
 from tests.test_asking import AskingCase
 from tests.test_bots_api import _import_main, flask
 from tests.test_saved_moves import _Db
 
 RED, BLUE = PlayerColor.RED, PlayerColor.BLUE
-PLACES = [-1, -100, 1000, 10 ** 30, 1.5, "3", [], [1, 2], {}, {"x": 0}, {"x": 9, "y": 9, "z": -17}, {"x": "a", "y": 0, "z": 0},
+PLACES = [-1, -100, 1000, 10 ** 30, 1.5, True, False, "3", {"x": 9, "y": 9, "z": -18}, {"x": 1e17, "y": -1e17, "z": 1},
+          {"x": True, "y": False, "z": False}, {"x": 0.5, "y": -0.5, "z": 1}, {"x": float("inf"), "y": 0, "z": 0},
+          [{"x": 1e17, "y": -1e17, "z": 1}, {"x": 1e17, "y": -1e17, "z": 2}],
+          [{"x": 0, "y": 0, "z": 1}, {"x": 0, "y": 1, "z": 1}, {"x": 1, "y": 0, "z": 1}], [], [1, 2], {}, {"x": 0}, {"x": 9, "y": 9, "z": -17}, {"x": "a", "y": 0, "z": 0},
           {"x": [1], "y": 0, "z": 0}, [{"x": 0, "y": 0, "z": 1}], [{"x": 0, "y": 0, "z": 1}] * 2,
           [{"x": 0, "y": 0, "z": 1}, {"x": 9, "y": 9, "z": -16}]]
 CARDS = [{"wood": -1}, {"wood": 1.5}, {"wood": "1"}, {"wood": True}, {"gold": 1}, {"wood": [1]}, "wood", 3, ["gold"], [["wood"]], [None, None]]
@@ -60,6 +65,27 @@ def on_its_turn() -> GameState:
     return r.state
 
 
+def positions() -> dict[str, tuple[GameState, dict]]:
+    """Positions that between them wait for every move, each with one that is taken there."""
+    engine, setup, turn = OpenHexEngine(rng=random.Random(5)), new_game(), on_its_turn()
+    corners = setup.board.tiles[0].location.vertices()
+    road = engine.execute_action(setup, Action(type="placeInitialSettlement", player=RED, vertex=corners[0])).state
+    owes = lambda kind, **more: dataclasses.replace(turn, trades=[], pending_action=PendingAction(type=kind, **more))  # noqa: E731
+    robber = next(t.location for t in turn.board.tiles if t.location != turn.board.robber)
+    end = next(r for r in turn.board.roads if r.player == RED).edge
+    free = next(e for v in end.vertices for e in v.edges() if turn.board.is_edge_on_board(e) and not turn.board.road_at(e))
+    point = lambda v: {"x": v.x, "y": v.y, "z": v.z}  # noqa: E731
+    return {
+        "setup": (setup, {"type": "placeInitialSettlement", "vertex": 0}),
+        "its road": (road, {"type": "placeInitialRoad", "edge": [point(corners[0]), point(corners[1])]}),
+        "turn": (turn, {"type": "endTurn"}),
+        "free road": (owes("placeFreeRoad", remaining=2), {"type": "placeFreeRoad", "edge": [point(v) for v in free.vertices]}),
+        "robber": (owes("moveRobber"), {"type": "moveRobber", "hex": point(robber)}),
+        "steal": (owes("stealFromPlayer", targets=[BLUE], location=turn.board.robber), {"type": "stealFromPlayer", "target": "blue"}),
+        "discard": (owes("discardResources", players={RED: 2}), {"type": "discardResources", "resources": {"wood": 1, "ore": 1}}),
+    }
+
+
 @unittest.skipIf(flask is None, "Flask is not installed")
 class MovesThatCannotBeRead(unittest.TestCase):
     @classmethod
@@ -76,7 +102,9 @@ class MovesThatCannotBeRead(unittest.TestCase):
         return r, db
 
     def test_each_is_refused_with_a_reason(self):
-        for where, state in (("setup", new_game()), ("turn", on_its_turn())):
+        for where, (state, taken) in positions().items():
+            r, _ = self.send(state, taken)
+            self.assertTrue(r["success"], (where, r["error"]))
             for kind, fields in FIELDS.items():
                 for field in fields:
                     for wrong in WRONG[field]:
@@ -98,6 +126,18 @@ class MovesThatCannotBeRead(unittest.TestCase):
             self.assertEqual(self.send(new_game(), {"type": kind, field: index})[0]["error"],
                              f"Invalid action: there is no {field} {index}, they go from 0 to {last}")
 
+    def test_a_place_the_move_is_not_about_does_not_matter(self):
+        for none in (-1, 1000, None, {}, "x", True):
+            for where, (state, taken) in positions().items():
+                r, _ = self.send(state, {"vertex": none, **({} if "edge" in taken else {"edge": none}), "hex": none, **taken})
+                self.assertTrue(r["success"], (where, none, r["error"]))
+
+    def test_whole_numbers_written_with_a_point_are_read(self):
+        x, y, z = VERTEX_INDEX_TABLE[7]
+        r, _ = self.send(new_game(), {"type": "placeInitialSettlement", "vertex": {"x": float(x), "y": float(y), "z": float(z)}})
+        self.assertTrue(r["success"], r["error"])
+        self.assertEqual([(type(v), v) for v in r["events"][0]["event"]["vertex"].values()], [(int, x), (int, y), (int, z)])
+
     def test_the_first_and_the_last_are_places(self):
         for index in (0, 53):
             r, db = self.send(new_game(), {"type": "placeInitialSettlement", "vertex": index})
@@ -110,6 +150,8 @@ class MovesThatCannotBeRead(unittest.TestCase):
             r, db = self.send(new_game(), {"type": "placeInitialSettlement", "vertex": 0}, duration_ms=wrong)
             self.assertTrue(r["success"], r["error"])
             self.assertEqual(db.wrote["games/g"]["durationStats"], {}, wrong)
+        _, db = self.send(new_game(), {"type": "placeInitialSettlement", "vertex": 0}, duration_ms=250)
+        self.assertEqual(db.wrote["games/g"]["durationStats"], {"a": {"totalMs": 250, "count": 1, "maxMs": 250}})
 
 
 class RoadsAreEdges(unittest.TestCase):
@@ -149,6 +191,14 @@ class RequestsThatCannotBeRead(AskingCase):
                 r = self.client.post("/api/bots", json={"name": "third", "mode": "1v1", field: wrong})
                 self.assertEqual(r.status_code, 400, (field, wrong))
         self.assertEqual(len(self.db.data["bots"]), 2)
+
+    def test_spaces_round_a_name_or_a_description_are_left_out(self):
+        for name, sent in (("third", "  third "), ("x" * 32, "x" * 32 + "   ")):
+            r = self.client.post("/api/bots", json={"name": sent, "mode": "1v1", "description": " " * 9 + "y" * 280})
+            self.assertEqual(r.status_code, 200, r.get_json())
+            bot = self.db.data["bots"][r.get_json()["bot"]["id"]]
+            self.assertEqual((bot["name"], bot["description"]), (name, "y" * 280))
+        self.assertEqual(self.client.post("/api/bots", json={"name": "ab  ", "mode": "1v1"}).status_code, 400)
 
 
 del AskingCase

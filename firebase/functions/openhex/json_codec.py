@@ -69,7 +69,7 @@ for _i, (_a, _b) in enumerate(EDGE_INDEX_TABLE):
 
 def _at(table: list, index: int, what: str):
     """The place with this index. A negative one is no place, not one from the end."""
-    if not 0 <= index < len(table):
+    if isinstance(index, bool) or not 0 <= index < len(table):
         raise ValueError(f"there is no {what} {index}, they go from 0 to {len(table) - 1}")
     return table[index]
 
@@ -98,6 +98,15 @@ def _resolve_edge(val):
     return val
 
 
+# The place each action is about
+_PLACE_OF = {
+    "placeInitialSettlement": "vertex", "buildSettlement": "vertex", "buildCity": "vertex",
+    "placeInitialRoad": "vertices", "buildRoad": "vertices", "placeFreeRoad": "vertices",
+    "moveRobber": "location", "playKnight": "location",
+}
+_RESOLVE = {"vertex": _resolve_vertex, "vertices": _resolve_edge, "location": _resolve_hex}
+
+
 def resolve_action_indices(d: dict) -> dict:
     """Resolve any integer index fields in an action dict to coordinate dicts.
 
@@ -105,14 +114,15 @@ def resolve_action_indices(d: dict) -> dict:
       - vertex: int (vertex index 0-53) or {x,y,z}
       - vertices: int (edge index 0-71) or [{x,y,z},{x,y,z}]
       - location: int (hex index 0-18) or {x,y,z}
+
+    An index that isn't there raises a ValueError. A place the action isn't
+    about is left out, whatever it says: a bot may send -1 for "none".
     """
-    out = dict(d)
-    if "vertex" in out:
-        out["vertex"] = _resolve_vertex(out["vertex"])
-    if "vertices" in out:
-        out["vertices"] = _resolve_edge(out["vertices"])
-    if "location" in out:
-        out["location"] = _resolve_hex(out["location"])
+    kind = d.get("type")
+    about = _PLACE_OF.get(kind) if isinstance(kind, str) else None
+    out = {k: v for k, v in d.items() if k == about or k not in _RESOLVE}
+    if about in out:
+        out[about] = _RESOLVE[about](out[about])
     return out
 
 
@@ -618,6 +628,13 @@ def _action_to_json(a: Action) -> dict:
     return d
 
 
+def _whole(point: dict) -> dict:
+    """The coordinates a bot sent, as integers."""
+    if any(isinstance(point[k], bool) or point[k] != int(point[k]) for k in "xyz"):
+        raise ValueError("coordinates must be whole numbers")
+    return {k: int(point[k]) for k in "xyz"}
+
+
 def _action_from_json(d: dict) -> Action:
     if not isinstance(d.get("type"), str):
         raise ValueError("type must be a string")
@@ -630,14 +647,16 @@ def _action_from_json(d: dict) -> Action:
 
     vertices = None
     if "vertices" in d:
-        vertices = (_vertex_from_json(d["vertices"][0]), _vertex_from_json(d["vertices"][1]))
+        if len(d["vertices"]) != 2:
+            raise ValueError("an edge is two vertices")
+        vertices = (_vertex_from_json(_whole(d["vertices"][0])), _vertex_from_json(_whole(d["vertices"][1])))
 
     return Action(
         type=d["type"],
         player=PlayerColor(d["player"]),
-        vertex=_vertex_from_json(d["vertex"]) if d.get("vertex") else None,
+        vertex=_vertex_from_json(_whole(d["vertex"])) if d.get("vertex") else None,
         vertices=vertices,
-        location=_hex_from_json(d["location"]) if d.get("location") else None,
+        location=_hex_from_json(_whole(d["location"])) if d.get("location") else None,
         target=PlayerColor(d["target"]) if d.get("target") else None,
         partner=PlayerColor(d["partner"]) if d.get("partner") else None,
         resource=Resource(d["resource"]) if d.get("resource") else None,
