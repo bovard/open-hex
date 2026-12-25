@@ -13,7 +13,7 @@ never ends, and `events` never skips or repeats one: it signs in again when
 the hour is up, connects again when the network fails, and asks the API for
 what the stream missed. When the stream can't say how the bot's game stands
 (it is down, the server has none, or the game is older than it), it asks the
-API every 2 seconds instead. It can give the latest update once more, with no
+API every 5 seconds instead. It can give the latest update once more, with no
 events, so check the state before you act on `your_move`.
 """
 
@@ -28,7 +28,7 @@ from typing import Iterator
 
 API = "https://openhex.io/api"
 QUIET_SECONDS = 15   # without news, before a game is looked at: with a QUIET every 30, a lost update costs 45 at most
-ASK_SECONDS = 2      # between looks at a game the stream can't tell of
+ASK_SECONDS = 5      # between looks at a game the stream can't tell of: as often as the API lets a bot ask
 STREAM_SECONDS = 60  # of those, before the stream is tried again; a connection that lasts this long was a good one
 FAILURES = (OSError, http.client.HTTPException, ValueError)   # ValueError: cut off in mid-message
 

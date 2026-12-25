@@ -44,13 +44,13 @@ RETRY_DELAYS = [1, 2, 5, 10, 30]  # seconds between retries
 
 
 def _request_with_retry(method: str, url: str, retries: int = 5, **kwargs) -> requests.Response:
-    """HTTP request with exponential backoff on transient errors (502/503/504, timeouts)."""
+    """HTTP request with exponential backoff when asked to wait (429) and on transient errors (502/503/504, timeouts)."""
     kwargs.setdefault("timeout", 30)
     last_exc = None
     for attempt in range(retries + 1):
         try:
             r = requests.request(method, url, **kwargs)
-            if r.status_code in (502, 503, 504) and attempt < retries:
+            if r.status_code in (429, 502, 503, 504) and attempt < retries:
                 delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
                 print(f"  HTTP {r.status_code} from {url.split('/')[-1]}, retry in {delay}s...", flush=True)
                 time.sleep(delay)

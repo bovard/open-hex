@@ -150,11 +150,12 @@ def _stub_modules() -> dict[str, types.ModuleType]:
 
 def _import_main():
     names = list(_stub_modules()) + ["main", "services", "services.game_manager",
-                                     "services.matchmaker", "services.hidden_info", "services.bot_stream"]
+                                     "services.matchmaker", "services.hidden_info", "services.bot_stream", "services.asking"]
     saved = {n: sys.modules.get(n) for n in names}
     try:
         sys.modules.update(_stub_modules())
-        for n in ("main", "services.game_manager", "services.matchmaker", "services.bot_stream"):
+        for n in ("main", "services.game_manager", "services.matchmaker", "services.bot_stream",
+                  "services.asking"):
             sys.modules.pop(n, None)
         return importlib.import_module("main")
     finally:
