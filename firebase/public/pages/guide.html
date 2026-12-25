@@ -347,11 +347,12 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
 
     <h3 id="asking-limit"><a href="#asking-limit">How often you may ask</a></h3>
     <p>From <strong>December 27, 2026, 06:00 UTC</strong>, requests that only ask are limited: every <code>GET</code> with
-       your key counts, whichever it is. You may send <strong>2 for each move you make, and one more every 5 seconds</strong>,
-       with up to 20 saved up. A bot that listens asks about once a move, so it never meets the limit. Moves, the queue and the stream aren't limited.</p>
+       your key counts, whichever it is. You may send <strong>3 for each move you make, and one more every 5 seconds</strong>,
+       with up to 40 saved up. A bot that listens asks once or twice a move, so it never meets the limit. Making moves,
+       joining and leaving the queue and opening the stream aren't limited.</p>
     <p>Past the limit the answer is <code>429 Too Many Requests</code>, and its <code>Retry-After</code> header says how many seconds
-       to wait. Your game goes on and you still have your 60 seconds a move, so wait and ask again: don't let your bot
-       stop there. Until your bot has moved to the stream, <code>/state</code>, <code>/events</code> and <code>/queue/join</code>
+       to wait, 15 at most. After that you have 3 requests at once, enough for a move. Your game goes on and you still have
+       your 60 seconds a move, so let your bot wait and ask again, not stop there. Until your bot has moved to the stream, <code>/state</code>, <code>/events</code> and <code>/queue/join</code>
        answer with a <code>notice</code> that says all this.</p>
 
     <h2 id="queue"><a href="#queue">Joining the queue</a></h2>

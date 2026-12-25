@@ -4,8 +4,13 @@
 A bot may ask (any GET with its key) twice for each move it makes, and once
 more every SECONDS_PER_ASK seconds, with up to ASKS_SAVED of those saved up.
 One that listens asks about once a move, so it never meets the limit; one that
-only asks can still finish its games, slowly. Each instance counts for itself:
-with two of them a bot gets up to twice the seconds' share.
+only asks can still finish its games, slowly. Each instance counts for itself,
+and a bot's moves and asks reach them at random: ASKS_PER_MOVE and ASKS_SAVED
+leave room for that, for a bot that asks twice a move (tests/test_asking.py).
+
+A bot that has been refused waits until it has ASKS_AFTER_REFUSAL saved up. One
+that needs several answers for a move, and starts over when refused one, would
+otherwise use up its only ask each time and never get to the move.
 
 Nothing is limited, and nobody told, where the server has no stream.
 """
@@ -13,6 +18,7 @@ Nothing is limited, and nobody told, where the server has no stream.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -26,34 +32,40 @@ RULE = (f"{cfg.ASKS_PER_MOVE} requests for each move you make, and one more ever
 LISTENING_SECONDS = 2 * 60 * 60   # a bot that listens signs in to its stream every hour
 NOTED_SECONDS = 30 * 60           # its signing in is noted down this often at most
 
-_asks: dict[str, tuple[float, float]] = {}   # bot id -> (asks it has left, when that was counted)
+_asks: dict[str, tuple[float, float, bool]] = {}   # bot id -> (asks it has left, when that was counted, refused since)
+_counting = threading.Lock()
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _left(bot_id: str, now: float) -> float:
-    left, counted = _asks.get(bot_id, (cfg.ASKS_SAVED, now))
-    return min(cfg.ASKS_SAVED, left + (now - counted) / cfg.SECONDS_PER_ASK)
+def _left(bot_id: str, now: float) -> tuple[float, bool]:
+    left, counted, refused = _asks.get(bot_id, (cfg.ASKS_SAVED, now, False))
+    return min(cfg.ASKS_SAVED, left + (now - counted) / cfg.SECONDS_PER_ASK), refused
 
 
 def ask(bot_id: str) -> int:
     """Count a request that only asks: 0 if the bot may, else the seconds until it may again."""
     if _now() < LIMITED_FROM or not bot_stream.enabled():
         return 0
-    now = time.monotonic()
-    left = _left(bot_id, now)
-    if left < 1:
-        return math.ceil((1 - left) * cfg.SECONDS_PER_ASK)
-    _asks[bot_id] = (left - 1, now)
-    return 0
+    with _counting:
+        now = time.monotonic()
+        left, refused = _left(bot_id, now)
+        needed = cfg.ASKS_AFTER_REFUSAL if refused else 1
+        if left >= needed:
+            _asks[bot_id] = (left - 1, now, False)
+            return 0
+        _asks[bot_id] = (left, now, True)
+        return math.ceil((cfg.ASKS_AFTER_REFUSAL - left) * cfg.SECONDS_PER_ASK)
 
 
 def moved(bot_id: str) -> None:
     """The bot made a move, so it may ask again."""
-    now = time.monotonic()
-    _asks[bot_id] = (min(cfg.ASKS_SAVED, _left(bot_id, now) + cfg.ASKS_PER_MOVE), now)
+    with _counting:
+        now = time.monotonic()
+        left, refused = _left(bot_id, now)
+        _asks[bot_id] = (min(cfg.ASKS_SAVED, left + cfg.ASKS_PER_MOVE), now, refused)
 
 
 def _listened_within(bot: dict, seconds: float) -> bool:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import random
 import re
 import subprocess
 import unittest
@@ -74,24 +75,31 @@ class AskingCase(StreamCase):
 
 class TheLimit(AskingCase):
     def test_so_many_looks_are_saved_up_and_then_the_answer_says_when_to_come_back(self):
-        self.assertEqual(self.looks_left(), 20)
+        self.assertEqual(self.looks_left(), 40)
         self.seconds += 2
         r = self.call("GET", "/games/g/state")
-        self.assertEqual((r.status_code, r.headers["Retry-After"]), (429, "3"))
+        self.assertEqual((r.status_code, r.headers["Retry-After"]), (429, "13"))
         self.assertIn("https://openhex.io/guide#move-from-polling", r.get_json()["detail"])
-        self.seconds += 3
-        self.assertEqual(self.look(), 200)
-        self.assertEqual(self.look(), 429)
+        self.seconds += 13
+        self.assertEqual(self.looks_left(), 3)
+
+    def test_a_bot_that_starts_over_when_refused_still_gets_to_its_move(self):
+        self.looks_left()
+        for _ in range(16):   # seconds, of the 60 it has
+            self.seconds += 1
+            if all(self.look(path=f"/games/g/{what}") == 200 for what in ("state", "events", "state")):
+                return
+        self.fail("never three answers in a row")
 
     def test_every_request_that_only_asks_counts(self):
-        for path in ["/games/g/state", "/games/g/events", "/games/g", "/bots/me", "/queue/status"] * 4:
+        for path in ["/games/g/state", "/games/g/events", "/games/g", "/bots/me", "/queue/status"] * 8:
             self.assertEqual(self.look(path=path), 200)
         self.assertEqual(self.look(path="/games/g/events"), 429)
 
-    def test_a_move_gives_two_more_and_a_refused_one_none(self):
+    def test_a_move_gives_three_more_and_a_refused_one_none(self):
         self.looks_left()
         self.move()
-        self.assertEqual(self.looks_left(), 2)
+        self.assertEqual(self.looks_left(), 3)
         self.accepted = False
         self.move()
         self.assertEqual(self.looks_left(), 0)
@@ -99,19 +107,33 @@ class TheLimit(AskingCase):
     def test_no_more_are_saved_than_the_most(self):
         self.look()
         self.seconds += 3600
-        self.assertEqual(self.looks_left(), 20)
+        self.assertEqual(self.looks_left(), 40)
         self.seconds += 3600
         self.move()
-        self.assertEqual(self.looks_left(), 20)
+        self.assertEqual(self.looks_left(), 40)
 
     def test_a_bot_that_looks_twice_a_move_never_meets_it(self):
         for _ in range(300):   # with no time between its moves
             self.assertEqual((self.look(), self.look(path="/games/g/events")), (200, 200))
             self.move()
 
+    def test_nor_when_its_moves_and_looks_reach_different_servers(self):
+        chance = random.Random(1)
+        for game in range(20):
+            servers = [{} for _ in range(2 + game % 3)]
+            for _ in range(400):
+                for what in ("look", "look", "move"):
+                    with mock.patch.object(self.asking, "_asks", chance.choice(servers)):
+                        if what == "move":
+                            self.asking.moved("b")
+                        else:
+                            self.assertEqual(self.asking.ask("b"), 0)
+                self.seconds += .2
+
     def test_the_example_clients_asking_in_the_streams_place_never_meets_it(self):
         import stream
         self.looks_left()
+        self.seconds += 3 * stream.ASK_SECONDS
         for _ in range(200):
             self.seconds += stream.ASK_SECONDS
             self.assertEqual(self.look(), 200)
@@ -126,14 +148,14 @@ class TheLimit(AskingCase):
 
     def test_each_bot_has_its_own(self):
         self.looks_left(0)
-        self.assertEqual(self.looks_left(1), 20)
+        self.assertEqual(self.looks_left(1), 40)
 
     def test_nothing_is_limited_before_the_day(self):
         self.start = self.asking.LIMITED_FROM - timedelta(minutes=1)
         for _ in range(100):
             self.assertEqual(self.look(), 200)
         self.seconds += 60   # and all of them are saved up when it comes
-        self.assertEqual(self.looks_left(), 20)
+        self.assertEqual(self.looks_left(), 40)
 
     def test_nor_on_a_server_without_a_stream(self):
         with mock.patch.object(self.stream, "_database_url", lambda: None):
@@ -155,7 +177,7 @@ class TheNotice(AskingCase):
             self.assertIn("will be limited from 2026-12-27 06:00 UTC", notice)
             self.assertIn("https://openhex.io/guide#move-from-polling", notice)
         self.start += timedelta(days=1)
-        self.assertIn("are limited: 2 requests for each move", self.notices()[0])
+        self.assertIn("are limited: 3 requests for each move", self.notices()[0])
 
     def test_a_bot_that_listens_is_not(self):
         self.call("POST", "/stream")
@@ -184,21 +206,34 @@ class TheNotice(AskingCase):
     def test_a_note_that_cannot_be_written_does_not_keep_a_bot_from_its_stream(self):
         with mock.patch.object(_DocRef, "update", side_effect=RuntimeError("busy")), contextlib.redirect_stdout(None):
             self.assertEqual(self.call("POST", "/stream").status_code, 200)
+        self.call("POST", "/stream")   # and the next sign-in is noted
+        self.assertIn("listenedAt", self.db.data["bots"][self.bots[0][0]])
 
 
 @unittest.skipIf(NODE is None, "Node.js is not installed")
 class TheBotsPage(unittest.TestCase):
     def test_it_says_which_bots_poll(self):
-        source = re.search(r"^const polls = .*$", (PUBLIC / "js/bot.js").read_text(), re.M)[0]
-        ago = lambda **t: (datetime.now(timezone.utc) - timedelta(**t)).isoformat()  # noqa: E731
+        source = "\n".join(re.findall(r"^const (?:LISTENERS_NOTED|polls) = .*$", (PUBLIC / "js/bot.js").read_text(), re.M))
+        now = datetime(2027, 1, 20, tzinfo=timezone.utc)
+        ago = lambda **t: (now - timedelta(**t)).isoformat()  # noqa: E731
         bots = {"asks": {"last": ago(hours=1)}, "listens": {"last": ago(hours=1), "listened": ago(minutes=90)},
                 "went back": {"last": ago(hours=1), "listened": ago(hours=30)},
                 "listened, then stopped": {"last": ago(hours=50), "listened": ago(hours=50, minutes=40)},
                 "gone": {"last": ago(days=8)}, "new": {}}
-        script = ("const when = (ts) => new Date(ts); " + source + " const b = JSON.parse(process.argv[1]);"
+        self.assertEqual(self.polls(source, bots, now), ["asks", "went back"])
+        # Who listened before that was noted can't be told: nobody is named for a game from then
+        now = datetime(2026, 12, 25, 8, tzinfo=timezone.utc)
+        self.assertEqual(self.polls(source, {"before": {"last": "2026-12-25T05:59:00+00:00"},
+                                             "since": {"last": "2026-12-25T06:01:00+00:00"}}, now), ["since"])
+
+    def polls(self, source, bots, now):
+        script = ("const when = (ts) => new Date(ts); Date.now = () => Date.parse(process.argv[2]);" + source +
+                  "\nconst b = JSON.parse(process.argv[1]);"
                   "console.log(JSON.stringify(Object.keys(b).filter((k) => polls(b[k]))));")
-        out = subprocess.run([NODE, "-e", script, json.dumps(bots)], capture_output=True, text=True, timeout=30)
-        self.assertEqual(json.loads(out.stdout), ["asks", "went back"], out.stderr)
+        out = subprocess.run([NODE, "-e", script, json.dumps(bots), now.isoformat()],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
 
 
 if __name__ == "__main__":

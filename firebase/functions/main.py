@@ -324,9 +324,9 @@ def _note_listening(bot: dict) -> None:
     if at is None:
         return
     key, db = _api_key(), _get_db()
-    try:
-        db.collection("apiKeys").document(key).update({"listenedAt": at})
+    try:   # the key last: until it has the time, the next sign-in tries again
         db.collection("bots").document(bot["botId"]).update({"listenedAt": at})
+        db.collection("apiKeys").document(key).update({"listenedAt": at})
     except Exception as e:   # the bot has its address all the same
         print(f"Failed to note that bot {bot['botId']} listens: {e!r}")
         return
