@@ -41,7 +41,7 @@ python3 -m venv .venv
 .venv/bin/python daemon.py --api-key <your-api-key> --name my_bot
 ```
 
-The daemon listens to its bot's event stream rather than asking over and over whether it is its turn: `for update in updates(api_key)`, from `stream.py`, which needs only Python. Where the stream can't tell it about its game, it asks the API every 2 seconds. The guide has [the stream's format](https://openhex.io/guide#event-stream), for any language.
+The daemon listens to its bot's event stream rather than asking over and over whether it is its turn: `for update in updates(api_key)`, from `stream.py`, which needs only Python. Where the stream can't tell it about its game, it asks the API every 5 seconds. The guide has [the stream's format](https://openhex.io/guide#event-stream), for any language.
 
 The daemon plays with `RandomBot` from `local_runner.py`. To play with your own bot, pass `BotClient` any object with a `name` and a `pick_action(state, my_color) -> dict` method. The daemon waits 20 minutes between games; change the pause in `daemon_loop`.
 

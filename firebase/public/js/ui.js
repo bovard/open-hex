@@ -85,10 +85,10 @@ const activeGames = async (mode) => (await query("games", { where: [["status", "
 const once = (fn) => { let p; return () => p || (p = fn().catch((e) => { p = null; throw e; })); };
 const Bots = {
   all: once(async () => {
-    const per = ["elo", "eloSe", "rank", "games", "wins"], list = await query("bots", { select: ["name", "mode", "description", "lastGameAt", "createdAt", ...MODES.flatMap((m) => per.map((k) => k + m))] });
+    const per = ["elo", "eloSe", "rank", "games", "wins"], list = await query("bots", { select: ["name", "mode", "description", "lastGameAt", "listenedAt", "createdAt", ...MODES.flatMap((m) => per.map((k) => k + m))] });
     return new Map(list.map((b) => {
       const m = b.mode || "1v1", games = b[`games${m}`] || 0, wins = b[`wins${m}`] || 0;
-      return [b.id, { id: b.id, name: b.name, mode: m, about: b.description || "", rating: Math.round(b[`elo${m}`] || 1500), se: b[`eloSe${m}`], rank: b[`rank${m}`] || null, games, wins, wr: games ? Math.round(wins / games * 100) : 0, last: b.lastGameAt, joined: b.createdAt }];
+      return [b.id, { id: b.id, name: b.name, mode: m, about: b.description || "", rating: Math.round(b[`elo${m}`] || 1500), se: b[`eloSe${m}`], rank: b[`rank${m}`] || null, games, wins, wr: games ? Math.round(wins / games * 100) : 0, last: b.lastGameAt, listened: b.listenedAt, joined: b.createdAt }];
     }));
   }),
   // Ranked bots, strongest first. A mode nobody has played lately has none: then its best of all time

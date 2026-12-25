@@ -22,8 +22,13 @@ const gamesOf = (bot, n) => query("games", { where: [["playerBotIds", "ARRAY_CON
 // Abandoned games count in a bot's record like any other, so they are listed and drawn too
 const cut = (g) => g.status === "aborted";
 
+// A bot that listens to its games signs in to its stream every hour, which is noted since LISTENERS_NOTED;
+// one that has played this week without polls
+const LISTENERS_NOTED = Date.parse("2026-12-25T06:00:00Z");
+const polls = (b) => b.last && when(b.last) > LISTENERS_NOTED && Date.now() - when(b.last) < 7 * 864e5 && !(b.listened && when(b.listened) > when(b.last) - 2 * 36e5);
 function head(b) {
-  return `<section class="top-b"><div><p class="lab">${NAME[b.mode]}${b.rank ? `, rank ${b.rank}` : b.games ? ", not ranked right now" : ""}</p><h1>${esc(b.name)}</h1>${b.about ? `<p class="about">${esc(b.about)}</p>` : ""}</div>
+  return `<section class="top-b"><div><p class="lab">${NAME[b.mode]}${b.rank ? `, rank ${b.rank}` : b.games ? ", not ranked right now" : ""}</p><h1>${esc(b.name)}</h1>${b.about ? `<p class="about">${esc(b.about)}</p>` : ""}
+    ${polls(b) ? '<p class="note">This bot polls for its games, which is limited from December 27, 2026. Is it yours? <a href="/guide#move-from-polling"><u>Move it to the event stream</u></a>.</p>' : ""}</div>
     ${b.games ? `<div class="big-n"><b>${num(b.rating)}</b><span>Rating${b.se ? ` ± ${Math.round(b.se)}` : ""}</span></div>` : ""}</section>`;
 }
 function facts(b, gs) {

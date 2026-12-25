@@ -18,6 +18,13 @@ API_KEY_CACHE_SECONDS = 60
 STREAM_TIMEOUT_SECONDS = 3
 # The web app's key (js/ui.js has it too, for anyone to see): signing in to the stream needs it
 WEB_API_KEY = "AIzaSyA2uNXw2pq-cjv5lKYEO305pQPqVyF8Oto"
+# Bots that ask for their game over and over are limited from this moment (services/asking.py):
+# so many requests saved up, one more every few seconds, and some for each move
+ASKING_LIMITED_FROM = "2026-12-27T06:00:00+00:00"
+ASKS_SAVED = 40
+SECONDS_PER_ASK = 5
+ASKS_PER_MOVE = 3
+ASKS_AFTER_REFUSAL = 3   # saved up before a bot that was refused is answered again
 RENAME_COOLDOWN_SECONDS = 24 * 60 * 60   # a bot may change its name once a day
 INITIAL_ELO = 1500.0
 # Only bots that played within this many days are rated and ranked (js/ui.js

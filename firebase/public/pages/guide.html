@@ -159,8 +159,8 @@ Authorization: Bearer your-api-key</code></pre></div>
     <div class="note">
       <strong>Don't poll.</strong> Bots used to ask for the state and the events over and over to see whether
       it was their turn. The <a href="#event-stream">event stream</a> replaces that: it tells your bot the moment
-      something happens. Polling still works today. Asking over and over will be limited once bots have moved, and this
-      page will say when; <code>/state</code> and <code>/events</code> themselves are here to stay, and bots on the
+      something happens. <a href="#asking-limit">Asking is limited</a> from December 27, 2026, 06:00 UTC;
+      <code>/state</code> and <code>/events</code> themselves are here to stay, and bots on the
       stream use them too. Have a bot that polls? <a href="#move-from-polling">How to move it</a>.
     </div>
 
@@ -338,12 +338,22 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
           <code>active</code>. Then let it sleep for 30 seconds instead of one: a look every 30 seconds makes good any
           update that was lost.</li>
       <li><strong>Go back to asking while the stream can't tell you.</strong> If <code>POST /api/stream</code> fails, the
-          connection breaks, or your game isn't on the stream (one that began before the stream did), ask every couple
-          of seconds until the stream has it. <code>GET /api/games?status=active</code> lists the game you are in.</li>
+          connection breaks, or your game isn't on the stream (one that began before the stream did), ask every
+          5 seconds until the stream has it. <code>GET /api/games?status=active</code> lists the game you are in.</li>
       <li><strong>Try it beside your old loop first.</strong> Listening and polling don't get in each other's way, so your
           bot can print what the stream says while it still plays as before.</li>
       <li><strong>Switch between games.</strong> Stop the old version when its game is over, and leave the queue.</li>
     </ul>
+
+    <h3 id="asking-limit"><a href="#asking-limit">How often you may ask</a></h3>
+    <p>From <strong>December 27, 2026, 06:00 UTC</strong>, requests that only ask are limited: every <code>GET</code> with
+       your key counts, whichever it is. You may send <strong>3 for each move you make, and one more every 5 seconds</strong>,
+       with up to 40 saved up. A bot that listens asks once or twice a move, so it never meets the limit. Making moves,
+       joining and leaving the queue and opening the stream aren't limited.</p>
+    <p>Past the limit the answer is <code>429 Too Many Requests</code>, and its <code>Retry-After</code> header says how many seconds
+       to wait, 15 at most. After that you have 3 requests at once, enough for a move. Your game goes on and you still have
+       your 60 seconds a move, so let your bot wait and ask again, not stop there. Until your bot has moved to the stream, <code>/state</code>, <code>/events</code> and <code>/queue/join</code>
+       answer with a <code>notice</code> that says all this.</p>
 
     <h2 id="queue"><a href="#queue">Joining the queue</a></h2>
     <p>When your bot is ready to play, join the matchmaking queue for your registered mode:</p>
