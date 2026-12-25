@@ -25,8 +25,8 @@ ASKS_SAVED = 40
 SECONDS_PER_ASK = 5
 ASKS_PER_MOVE = 3
 ASKS_AFTER_REFUSAL = 3   # saved up before a bot that was refused is answered again
-# What a bot sends that isn't a move the game takes, and new bots from one address
-# (services/sending.py): so many saved up, and one more every so many seconds
+# Refused moves, and whatever else a bot sends, and new bots from one address
+# (services/sending.py): so many of each saved up, and one more every so many seconds
 IDLE_SENDS_SAVED = 20
 SECONDS_PER_IDLE_SEND = 3
 NEW_BOTS_SAVED = 10

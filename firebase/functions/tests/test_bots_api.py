@@ -169,8 +169,8 @@ def _import_main():
 
 def nobody_counted(main):
     """No bot or address has sent anything yet: the tests share one server and one address."""
-    main.sending.idle_sends._left.clear()
-    main.sending.new_bots._left.clear()
+    for allowance in (main.sending.moves, main.sending.other_sends, main.sending.tries, main.sending.new_bots):
+        allowance._left.clear()
 
 
 @unittest.skipIf(flask is None, "Flask is not installed")

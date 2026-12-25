@@ -2,17 +2,17 @@
 joining a queue it is in already, opening the stream again and again, making
 bot after bot.
 
-Everything a bot sends (any request with its key but a GET, which
-services/asking.py counts) uses one of the IDLE_SENDS_SAVED it has saved up, and
-one comes back every SECONDS_PER_IDLE_SEND seconds. A move the game takes gives
-its own back, and so does an error of the server's, so however fast a bot plays
-it isn't held up. In 571 games of a day (2026-12-24) nobody met this limit: 29
-refused moves in a minute were the most, by a bot that went on playing a game it
-had been taken out of.
+A move uses one of the IDLE_SENDS_SAVED its bot has saved up, and gives it back
+if the game takes it, so accepted moves never count. One of those used up comes
+back every SECONDS_PER_IDLE_SEND seconds. Whatever else a bot sends (any request
+with its key but a GET, which services/asking.py counts) is counted the same way
+but apart, so it can't keep a bot from its moves. In 571 games of a day
+(2026-12-24) no bot met the limit on moves: 29 refused in a minute were the most,
+by one that went on playing a game it had been taken out of.
 
-Making a bot needs no key, so it is counted by address: NEW_BOTS_SAVED new bots
-at once and one more every SECONDS_PER_NEW_BOT, and tries that make none as
-above. Whoever forges their address gets past that; it is for programs that are
+Making a bot needs no key, so that is counted by address: NEW_BOTS_SAVED new bots
+at once and one more every SECONDS_PER_NEW_BOT, and the tries that make none as
+above. Whoever forges their address gets past it; it is for programs that are
 stuck.
 
 Each instance counts for itself, so a bot may get through a few times as many.
@@ -44,6 +44,10 @@ class Allowance:
         left, counted = self._left.get(who, (self.saved, now))
         return min(self.saved, left + (now - counted) / self.seconds_per_one)
 
+    def wait(self, who: str) -> int:
+        """The seconds until there is one to use, 0 if there is."""
+        return math.ceil(max(0, 1 - self._now_left(who, time.monotonic())) * self.seconds_per_one)
+
     def take(self, who: str) -> int:
         """Use one: 0 if there was one, else the seconds until there is."""
         with self._counting:
@@ -62,5 +66,7 @@ class Allowance:
             self._left[who] = (min(self.saved, self._now_left(who, now) + 1), now)
 
 
-idle_sends = Allowance(cfg.IDLE_SENDS_SAVED, cfg.SECONDS_PER_IDLE_SEND)
+moves = Allowance(cfg.IDLE_SENDS_SAVED, cfg.SECONDS_PER_IDLE_SEND)         # by bot, as the next
+other_sends = Allowance(cfg.IDLE_SENDS_SAVED, cfg.SECONDS_PER_IDLE_SEND)
+tries = Allowance(cfg.IDLE_SENDS_SAVED, cfg.SECONDS_PER_IDLE_SEND)         # by address, as the next
 new_bots = Allowance(cfg.NEW_BOTS_SAVED, cfg.SECONDS_PER_NEW_BOT)

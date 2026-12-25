@@ -13,7 +13,6 @@ import firebase_admin
 from firebase_admin import firestore
 from firebase_functions import https_fn, scheduler_fn, options
 from flask import Flask, request, jsonify
-from werkzeug.exceptions import HTTPException
 
 from google.cloud import storage as gcs
 
@@ -90,21 +89,16 @@ def require_auth(f):
             if wait:
                 return _come_back_in(wait, f"Asked too often: {asking.RULE}. Listen to your game instead: {asking.GUIDE}")
             return f(bot, *args, **kwargs)
-        wait = sending.idle_sends.take(bot["botId"])
+        move = request.endpoint == submit_action.__name__
+        wait = (sending.moves if move else sending.other_sends).take(bot["botId"])
         if wait:
-            return _come_back_in(wait, SENT_TOO_OFTEN)
-        try:
-            return f(bot, *args, **kwargs)
-        except HTTPException:   # what it sent can't be read
-            raise
-        except Exception:   # not the bot's doing: it may try again
-            sending.idle_sends.give_back(bot["botId"])
-            raise
+            return _sent_too_often(wait, "refused moves" if move else "requests that aren't moves")
+        return f(bot, *args, **kwargs)
     return wrapper
 
 
-SENT_TOO_OFTEN = (f"Too many requests that weren't an accepted move: {sending.RULE}. "
-                  f"Check the error in your last answer: {sending.GUIDE}")
+def _sent_too_often(wait: int, what: str):
+    return _come_back_in(wait, f"Too many {what}: {sending.RULE}. Check the error in your last answer: {sending.GUIDE}")
 
 
 def _come_back_in(seconds: int, detail: str):
@@ -148,12 +142,19 @@ def _name_taken(db, name: str, mode: str, exclude_id: str | None = None) -> bool
     return any(doc.id != exclude_id for doc in docs)
 
 
+def _too_many_new_bots(wait: int):
+    return _come_back_in(wait, f"Too many new bots from your address: {sending.NEW_BOTS_RULE}")
+
+
 @app.route("/api/bots", methods=["POST"])
 def register_bot():
     address = _address()
-    wait = sending.idle_sends.take(address)
+    wait = sending.new_bots.wait(address)
     if wait:
-        return _come_back_in(wait, SENT_TOO_OFTEN)
+        return _too_many_new_bots(wait)
+    wait = sending.tries.take(address)
+    if wait:
+        return _sent_too_often(wait, "tries to register")
     data = request.get_json(force=True)
     name = data.get("name", "").strip()
     mode = data.get("mode", "")
@@ -178,7 +179,7 @@ def register_bot():
 
     wait = sending.new_bots.take(address)
     if wait:
-        return _come_back_in(wait, f"Too many new bots from your address: {sending.NEW_BOTS_RULE}")
+        return _too_many_new_bots(wait)
 
     bot_id = uuid.uuid4().hex[:16]
     api_key = uuid.uuid4().hex
@@ -620,7 +621,7 @@ def submit_action(bot, game_id):
     result = process_action(game_id, bot["botId"], action_dict, duration_ms=duration_ms)
     if result["success"]:
         asking.moved(bot["botId"])
-        sending.idle_sends.give_back(bot["botId"])
+        sending.moves.give_back(bot["botId"])
 
     # Convert response events
     coord_fmt = bot.get("coordinateFormat", "coordinates")
