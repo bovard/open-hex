@@ -5,6 +5,8 @@ const ICON = {
   pause: '<path d="M6 4.500h4.500v15H6zM13.500 4.500H18v15h-4.500z" fill="currentColor"/>',
   prev: '<path d="M6 5h3v14H6zM20 5v14L10 12z" fill="currentColor"/>',
   next: '<path d="M15 5h3v14h-3zM4 5v14l10-7z" fill="currentColor"/>',
+  sound: '<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="currentColor"/><path d="M15 9.200a4 4 0 0 1 0 5.600M17.600 6.600a7.600 7.600 0 0 1 0 10.800" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  quiet: '<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="currentColor"/><path d="M15.500 9.500l5 5M20.500 9.500l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   link: '<path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.700-5.700L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.700 5.700L12 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
 };
 const ui = (n) => `<svg class="ui" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
@@ -50,6 +52,16 @@ const inOut = (t) => (t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
 const zoom = () => Number(getComputedStyle(document.documentElement).getPropertyValue("--z")) || 1;
 const mid = (el) => { const r = el.getBoundingClientRect(); return [r.left + scrollX + r.width / 2, r.top + scrollY + r.height / 2]; };
 
+// Left to right across the window, for the ear
+const side = (x) => (x - scrollX) / innerWidth * 2 - 1;
+// What a move sounds like when nothing is seen to travel: played very fast, or with animations off
+const BRIEF = {
+  setupSettlementPlaced: "house", settlementBuilt: "house", cityBuilt: "city", setupRoadPlaced: "road", roadBuilt: "road", freeRoadPlaced: "road", diceRolled: "dice",
+  resourcesProduced: "card", setupResourcesGranted: "card", devCardBought: "flip", knightPlayed: "knight", robberMoved: "robber", roadBuildingPlayed: "hammer",
+  yearOfPlentyPlayed: "plenty", monopolyPlayed: "monopoly", resourceStolen: "steal", resourcesDiscarded: "discard", bankTradeExecuted: "coin", tradeExecuted: "slide",
+  longestRoadAwarded: "longroad", largestArmyAwarded: "army", playerLeft: "leave",
+};
+
 // What a point can be, drawn to sit on the race track
 const glyph = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const PIECE = {
@@ -82,6 +94,7 @@ class Match {
     el.classList.remove("deal"); void el.offsetWidth; el.classList.toggle("deal", !again);
     $("log").innerHTML = ""; $("now").innerHTML = "";
     this.buildPlayers(); this.drawPlayers(); this.drawRace(); this.status(); this.restDice();
+    if (!again && !REDUCED && this.inView()) Sound.play("deal", { keep: true });
     document.dispatchEvent(new CustomEvent("match", { detail: info }));
   }
 
@@ -160,16 +173,17 @@ class Match {
     to = Math.min(this.events.length - 1, Math.max(0, to)); // -1 while a new match has no moves yet
     if (to < this.pos) { this.state = newState(this.info.order, this.info.board); this.pos = -1; }
     while (this.pos < to) applyEvent(this.state, this.events[++this.pos]);
-    this.calm();
+    this.calm(); this.jumping = true;
     $("winner")?.remove();
     $("log").innerHTML = "";
     for (const e of this.events.slice(Math.max(0, to - 60), to + 1)) this.say(e, true);
     this.settle(); this.restDice();
     $("log").scrollTop = $("log").scrollHeight;
     if (this.state.winner) this.crown();
+    this.jumping = false;
   }
   // Drop whatever is in the air
-  calm() { this.wave++; this.owed = {}; this.air.replaceChildren(); }
+  calm() { this.wave++; this.owed = {}; this.air.replaceChildren(); Sound.hush(); }
   settle() { this.board.render(this.state); this.drawPlayers(); this.cursor(); this.status(); }
 
   turn(dir) {
@@ -179,11 +193,18 @@ class Match {
   }
 
   /* ---- Motion ---- */
+  inView() { const box = $("board").getBoundingClientRect(); return !document.hidden && box.bottom >= 0 && box.top <= innerHeight; }
+  // after: milliseconds at normal speed, as the animations count
+  sound(name, { after = 0, ...o } = {}) { Sound.play(name, { ...o, after: after / 1000 / this.rate }); }
+  note(step, { after = 0, ...o } = {}) { Sound.note(step, { ...o, after: after / 1000 / this.rate }); }
+
   async show(ev) {
-    const wave = ++this.wave, box = $("board").getBoundingClientRect(), run = this.run;
+    const wave = ++this.wave, seen = this.inView(), run = this.run;
     this.owed = {};
     this.cursor(); this.status();
-    if (this.rate > 4.5 || REDUCED || document.hidden || box.bottom < 0 || box.top > innerHeight) {
+    if (this.rate > 4.5 || REDUCED || !seen) {
+      // At full speed only what matters is heard
+      if (seen && (ev.player || ev.type === "resourcesProduced") && (this.rate <= 4.5 || BIG.test(ev.type))) { this.sound(BRIEF[ev.type]); if (ev.type === "diceRolled" && ev.die1 + ev.die2 === 7) this.seven(); }
       this.say(ev); this.settle();
       if (ev.type === "diceRolled") this.restDice();
     } else {
@@ -199,33 +220,43 @@ class Match {
   act(ev, now) {
     const c = ev.player, t = 1 / this.rate, cost = COST[ev.type], bank = mid($("bank"));
     const home = () => mid(this.row(c).querySelector(".nm"));
-    const pay = (res) => Promise.all(list(res).map((r, i, all) => this.fly(this.card(this.sees(c) ? r : "back"), this.slot(c, this.sees(c) ? r : "back", all.slice(0, i).filter((x) => x === r).length), bank, { ms: 480, lift: 34, sm: 1.2, s1: .8, delay: i * 60 })));
+    const pay = (res, heard = .7) => Promise.all(list(res).map((r, i, all) => this.fly(this.card(this.sees(c) ? r : "back"), this.slot(c, this.sees(c) ? r : "back", all.slice(0, i).filter((x) => x === r).length), bank, { ms: 480, lift: 34, sm: 1.2, s1: .8, delay: i * 60, off: "slide", land: "card", loud: heard / Math.sqrt(all.length) })));
     // Cards on their way are owed to the hand until they land in it. Production and trades are public, so they fly face up
     const gain = (who, res, from, { delay = 0, ...o } = {}) => {
       const owed = this.owed[who] = this.owed[who] || {}, rs = list(res);
       for (const r of rs) owed[r] = (owed[r] || 0) + 1;
-      return Promise.all(rs.map((r, i) => this.fly(this.card(r), typeof from === "function" ? from(r, i) : from, () => this.slot(who, this.sees(who) ? r : "back"), { sm: 1.2, ...o, delay: delay + i * 80 })
+      return Promise.all(rs.map((r, i) => this.fly(this.card(r), typeof from === "function" ? from(r, i) : from, () => this.slot(who, this.sees(who) ? r : "back"), { sm: 1.2, off: "slide", land: "card", bend: 1 + Math.min(i, 5) * .05, loud: 1 / Math.sqrt(rs.length), ...o, delay: delay + i * 80 })
         .then(() => { if (now()) { owed[r]--; this.drawHand(who, true); } })));
     };
-    const place = (art, at, turn = 0) => this.fly(this.art(art), home(), () => this.board.page(at), { ms: 640, lift: 70, s0: .55, sm: 1.45, r0: turn - 50, r1: turn })
+    const place = (what, art, at, turn = 0) => this.fly(this.art(art), home(), () => this.board.page(at), { off: "lift", land: what, touch: 1, ms: 640, lift: 70, s0: .55, sm: 1.45, r0: turn - 50, r1: turn })
       .then(() => { if (!now()) return; for (const el of this.board.render(this.state)) this.board.thump(el); this.drawScores(); });
 
     switch (ev.type) {
       case "diceRolled":
-        return this.throwDice(home(), ev).then(() => { if (now()) { this.say(ev); this.board.roll(ev.die1 + ev.die2); } });
+        return this.throwDice(home(), ev).then(() => { if (!now()) return;
+          const lit = this.board.roll(ev.die1 + ev.die2);
+          this.say(ev);
+          this.total(ev.die1 + ev.die2, true);
+          if (ev.die1 + ev.die2 === 7) this.seven();
+          // The tiles that pay ring as they lift
+          lit.forEach((x, i) => this.note(i * 2, { gain: .45, after: 40 + i * 70, x: side(x) }));
+        });
       case "resourcesProduced": {
-        const due = Object.fromEntries(Object.entries(ev.production || {}).map(([k, r]) => [k, { ...r }])), all = [];
+        const due = Object.fromEntries(Object.entries(ev.production || {}).map(([k, r]) => [k, { ...r }])), all = [], heard = new Set();
         for (const s of this.board.sources(this.state, ev.diceTotal)) {
           const n = Math.min(s.n, due[s.color]?.[s.res] || 0), at = this.board.page(s.xy);
           if (!n) continue;
           due[s.color][s.res] -= n;
-          all.push(gain(s.color, { [s.res]: n }, (r, k) => [at[0] + (k - (n - 1) / 2) * 20, at[1]], { rise: 44, ms: 950, delay: all.length * 45 }));
+          if (!heard.has(s.res)) this.sound(s.res, { x: side(at[0]), after: heard.size * 90 + 30 }); // the land itself, once a roll
+          heard.add(s.res);
+          all.push(gain(s.color, { [s.res]: n }, (r, k) => [at[0] + (k - (n - 1) / 2) * 20, at[1]], { rise: 44, ms: 950, delay: all.length * 45, loud: .8 / Math.sqrt(all.length + n), bend: 1 + Math.min(all.length, 6) * .04 }));
         }
         this.drawHands();
         return Promise.all(all);
       }
       case "setupResourcesGranted": {
         const b = [...this.state.buildings].reverse().find((x) => x.player === c), tiles = b ? this.board.around(b.v) : [];
+        list(ev.resources).forEach((r, i) => this.sound(r, { after: 30 + i * 90 }));
         const go = gain(c, ev.resources, (r) => { const i = tiles.findIndex((x) => TERRAIN[x.terrain] === r); return this.board.page(i < 0 ? [0, 0] : hexXY(tiles.splice(i, 1)[0].location)); }, { rise: 40, ms: 800 });
         this.drawHand(c);
         return go;
@@ -233,16 +264,16 @@ class Match {
       case "setupSettlementPlaced": case "settlementBuilt": case "cityBuilt": case "setupRoadPlaced": case "roadBuilt": case "freeRoadPlaced": {
         const off = cost && pay(cost), road = ev.vertices && roadAt({ va: ev.vertices[0], vb: ev.vertices[1] });
         this.drawHand(c);
-        return Promise.all([off, wait(cost ? 260 * t : 0).then(() => (road ? place(roadArt(c), [road.x, road.y], road.turn) : place(building(ev.type === "cityBuilt", c), vertXY(ev.vertex))))]);
+        return Promise.all([off, wait(cost ? 260 * t : 0).then(() => (road ? place("road", roadArt(c), [road.x, road.y], road.turn) : place(ev.type === "cityBuilt" ? "city" : "house", building(ev.type === "cityBuilt", c), vertXY(ev.vertex))))]);
       }
       case "devCardBought": {
         const off = pay(cost), kind = this.sees(c) && ev.card ? ev.card : "dev";
         this.owed[c] = { [ev.card || "dev"]: 1 };
         this.drawHand(c);
-        return Promise.all([off, wait(380 * t).then(() => this.fly(this.card(kind), bank, () => this.slot(c, kind), { ms: 620, lift: 60 })).then(() => this.paid(c, now))]);
+        return Promise.all([off, wait(380 * t).then(() => this.fly(this.card(kind), bank, () => this.slot(c, kind), { ms: 620, lift: 60, off: "slide", land: "flip" })).then(() => this.paid(c, now))]);
       }
-      case "robberMoved": return ev.location ? this.board.robber(ev.location, 820 * t) : Promise.resolve();
-      case "knightPlayed": return this.reveal(c, "knight").then(() => { if (now() && ev.location) { this.drawScores(); return this.board.robber(ev.location, 780 * t); } });
+      case "robberMoved": return ev.location ? this.haunt(ev.location, 820) : Promise.resolve();
+      case "knightPlayed": return this.reveal(c, "knight").then(() => { if (now() && ev.location) { this.drawScores(); return this.haunt(ev.location, 780); } });
       case "roadBuildingPlayed": return this.reveal(c, "roadBuilding");
       case "yearOfPlentyPlayed": {
         const got = {};
@@ -265,11 +296,12 @@ class Match {
         const open = ev.resource && (!this.seat || this.seat === c || this.seat === ev.target), r = open ? ev.resource : "back", from = this.slot(ev.target, this.sees(ev.target) ? r : "back");
         this.owed[c] = { [ev.resource || "back"]: 1 };
         this.drawHand(ev.target); this.drawHand(c);
-        return this.fly(this.card(r), from, () => this.slot(c, this.sees(c) ? r : "back"), { ms: 820, lift: 46, sm: 1.5 }).then(() => this.paid(c, now));
+        return this.fly(this.card(r), from, () => this.slot(c, this.sees(c) ? r : "back"), { ms: 820, lift: 46, sm: 1.5, off: "steal", land: "card" }).then(() => this.paid(c, now));
       }
-      case "resourcesDiscarded": { const off = pay(ev.resources); this.drawHand(c); return off; }
+      case "resourcesDiscarded": { const off = pay(ev.resources, 0); this.sound("discard", { x: side(home()[0]) }); this.drawHand(c); return off; }
       case "bankTradeExecuted": {
         const off = pay(ev.offering), go = gain(c, ev.requesting, bank, { delay: 430 });
+        this.sound("coin", { after: 400, x: side(bank[0]) });
         this.drawHand(c);
         return Promise.all([off, go]);
       }
@@ -277,22 +309,33 @@ class Match {
         const spots = (who, res) => list(res).map((r, i) => this.slot(who, this.sees(who) ? r : "back", i)), out = spots(c, ev.offering), back = spots(ev.partner, ev.requesting);
         const go = [gain(ev.partner, ev.offering, (r, i) => out[i], { ms: 760 }), gain(c, ev.requesting, (r, i) => back[i], { ms: 760 })];
         this.drawHand(c); this.drawHand(ev.partner);
+        this.note(2, { after: 700, gain: .4 }); this.note(4, { after: 790, gain: .4 }); // a deal, agreed
         return Promise.all(go);
       }
       case "longestRoadAwarded": case "largestArmyAwarded": {
         if (!c) return Promise.resolve();
         const el = document.createElement("div"), road = ev.type === "longestRoadAwarded";
         el.className = "award"; el.textContent = road ? "Longest road" : "Largest army";
+        this.sound(road ? "longroad" : "army");
         if (road) { this.board.focus(c); setTimeout(() => this.board.focus(null), 1500 * t); }
         return this.fly(el, this.board.page([0, 0]), () => mid(this.row(c).querySelector(".tags")), { ms: 1250, rise: 24, lift: 30, s1: .7, sm: 1.25 });
       }
+      case "turnEnded": this.sound("turn"); return Promise.resolve();
+      case "playerLeft": this.sound("leave"); return Promise.resolve();
       default: return Promise.resolve();
     }
+  }
+  // The robber goes up without a sound and comes down with one
+  haunt(to, ms) {
+    const from = this.board.robberAt, moved = this.board.robber(to, ms / this.rate), x = side(this.board.page(hexXY(to))[0]);
+    if (from && from.key !== this.board.robberAt.key) { this.sound("lift", { x, bend: .7 }); this.sound("robber", { x, after: ms }); }
+    return moved;
   }
   paid(c, now) { if (now()) { this.owed[c] = {}; this.drawHand(c, true); } }
 
   // Move something through the air along a curve. `to` may be a function, so it is measured on take-off
-  fly(node, from, to, { ms = 600, delay = 0, lift = 50, rise = 0, s0 = 1, s1 = 1, sm = 1.15, r0 = 0, r1 = 0 } = {}) {
+  // off and land: what it sounds like when it leaves and arrives. touch: how far through it is when it is seen to arrive
+  fly(node, from, to, { ms = 600, delay = 0, lift = 50, rise = 0, s0 = 1, s1 = 1, sm = 1.15, r0 = 0, r1 = 0, off, land, touch = .94, loud = 1, bend = 1 } = {}) {
     const end = typeof to === "function" ? to() : to, up = rise ? .34 : 0, a = [from[0], from[1] - rise], c = [(a[0] + end[0]) / 2, Math.min(a[1], end[1]) - lift], z = node.dataset.sized ? 1 : zoom(), frames = [];
     const at = (x, y, s, r, opacity, offset) => frames.push({ transform: `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%) rotate(${r.toFixed(1)}deg) scale(${(s * z).toFixed(3)})`, opacity, offset });
     // Cards coming off a tile rise and hang a moment before they leave
@@ -301,6 +344,8 @@ class Match {
       const k = i / 16, e = inOut(k), q = 1 - e, s = rise ? sm + (s1 - sm) * e : s0 + (s1 - s0) * e + Math.sin(Math.PI * e) * (sm - Math.max(s0, s1));
       at(q * q * a[0] + 2 * q * e * c[0] + e * e * end[0], q * q * a[1] + 2 * q * e * c[1] + e * e * end[1], s, r0 + (r1 - r0) * e, 1, up + (1 - up) * k);
     }
+    if (off && loud) this.sound(off, { after: delay + ms * up, x: side(from[0]), gain: loud });
+    if (land && loud) this.sound(land, { after: delay + ms * touch, x: side(end[0]), gain: loud, bend });
     node.classList.add("fly");
     this.air.append(node);
     const drop = () => node.remove();
@@ -324,6 +369,9 @@ class Match {
     this.drawHand(color);
     e.classList.add("big", "fly"); e.insertAdjacentHTML("beforeend", `<b>${DEV[kind]}</b>`);
     this.air.append(e);
+    this.sound("flip", { after: 120 });
+    this.sound({ knight: "knight", roadBuilding: "hammer", yearOfPlenty: "plenty", monopoly: "monopoly" }[kind], { after: 380 });
+    if (kind === "yearOfPlenty") [0, 2, 4].forEach((n, i) => this.note(n, { after: 400 + i * 90, gain: .5 }));
     const T = (p, s, r = 0) => `translate(${p[0]}px,${p[1]}px) translate(-50%,-50%) perspective(600px) rotateY(${r}deg) scale(${s * z})`, drop = () => e.remove();
     return e.animate([{ transform: T(from, .28, 180), easing: "cubic-bezier(.2,.8,.2,1)" }, { transform: T(at, 1), offset: .42 }, { transform: T(at, 1.03), offset: .84, opacity: 1, easing: "ease-in" }, { transform: T([at[0], at[1] - 24], .92), opacity: 0 }], { duration: 1200 / this.rate, fill: "both" }).finished.then(drop, drop);
   }
@@ -332,16 +380,32 @@ class Match {
   faceUp(n) { const [x, y] = FACE[n] || [0, 0]; return `rotateX(-18deg) rotateY(20deg) rotateX(${x}deg) rotateY(${y}deg)`; }
   restDice() {
     const d = this.state.dice;
-    $("dice").classList.toggle("off", !d);
+    $("dice").classList.toggle("off", !d); this.total(d ? d[0] + d[1] : 0);
     if (d) document.querySelectorAll("#dice .cube").forEach((c, i) => { c.style.transform = this.faceUp(d[i]); });
   }
+  // What the dice came to, above them once they lie still
+  total(n, fresh) {
+    let el = $("total");
+    if (!el) { el = document.createElement("b"); el.id = "total"; el.setAttribute("aria-hidden", "true"); $("dice").append(el); }
+    el.textContent = n || ""; el.hidden = !n; el.classList.toggle("seven", n === 7);
+    if (n && fresh && !REDUCED) el.animate([{ scale: .3, opacity: 0 }, { scale: 1.25, opacity: 1, offset: .55 }, { scale: 1 }], { duration: 360 / this.rate, easing: "cubic-bezier(.2,.8,.3,1)" });
+  }
+  // A seven pays nobody and wakes the robber: a deep knock, and two low bells that fall and do not agree
+  seven() {
+    this.sound("robber", { bend: .55, gain: .9 });
+    this.sound("note", { bend: 2 ** (-11 / 12), gain: 1.3, after: 60 });
+    this.sound("note", { bend: 2 ** (-17 / 12), gain: 1.6, after: 300 });
+    this.sound("note", { bend: 2 ** (-16 / 12), gain: .8, after: 300, x: .4 });
+  }
   throwDice(from, ev) {
-    $("dice").classList.remove("off");
+    $("dice").classList.remove("off"); this.total(0);
     return Promise.all([...document.querySelectorAll("#dice .die")].map((d, i) => {
       const to = mid(d), z = d.getBoundingClientRect().width / d.offsetWidth, dx = (from[0] - to[0]) / z, dy = (from[1] - to[1]) / z, cube = d.firstElementChild, end = this.faceUp([ev.die1, ev.die2][i]), duration = (760 + i * 110) / this.rate, fs = [];
       cube.style.transform = end;
       cube.animate([{ transform: `rotateX(${560 + i * 130}deg) rotateY(${-480 + i * 200}deg) ${end}` }, { transform: `rotateX(0deg) rotateY(0deg) ${end}` }], { duration, easing: "cubic-bezier(.15,.6,.35,1)" });
       for (let k = 0; k <= 16; k++) { const t = k / 16, e = 1 - (1 - t) ** 2, hop = Math.abs(Math.cos(t * Math.PI * 2.5)) * (1 - t) ** 1.5 * Math.min(1, t * 6); fs.push({ transform: `translate(${dx * (1 - e)}px,${dy * (1 - e) - hop * 80}px) scale(${1 + hop * .3})` }); }
+      // Each die touches the table three times, softer every time
+      [[.2, 1], [.6, .55], [.98, .25]].forEach(([k, gain]) => this.sound("dice", { after: (760 + i * 110) * k, gain, x: side(from[0] + (to[0] - from[0]) * k), bend: 1 + i * .09 }));
       return d.animate(fs, { duration }).finished.catch(() => {});
     }));
   }
@@ -450,6 +514,11 @@ class Match {
         b.textContent = v;
         if (was !== "" && !REDUCED) {
           b.animate([{ transform: `translateY(${v > was ? 70 : -70}%)`, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 340, easing: "cubic-bezier(.2,1.4,.4,1)" });
+          if (this.playing && !this.jumping && this.inView()) {
+            // Points ring higher the closer they bring a bot to winning, and fall when they are lost
+            const top = (x) => Math.round(x * 10 / this.info.goal);
+            if (v > was) this.note(top(v), { after: 60, gain: .8, x: .5 }); else { this.note(top(was), { gain: .4, x: .5 }); this.note(top(v), { after: 130, gain: .4, x: .5 }); }
+          }
           if (v > was && this.playing) {
             const i = document.createElement("i");
             i.className = "plus"; i.textContent = `+${v - was}`; i.onanimationend = () => i.remove();
@@ -547,7 +616,7 @@ class Match {
   // The timeline: drag to move; pointing at it shows the race as it stood then
   timeline() {
     const track = $("time"), inp = $("scrub"), peek = track.querySelector(".peek");
-    inp.oninput = () => { this.peekAt = null; this.resume = this.resume || this.playing; this.pause(); hold(); this.seek(Number(inp.value)); };
+    inp.oninput = () => { this.peekAt = null; this.resume = this.resume || this.playing; this.pause(); hold(); const was = this.state.turn; this.seek(Number(inp.value)); if (this.state.turn !== was) Sound.play("turn", { keep: true }); };
     inp.onchange = () => { if (this.resume) { this.resume = false; this.play(); } };
     track.onpointermove = (e) => {
       if (e.pointerType === "touch" || !this.series.length) return;
@@ -568,30 +637,41 @@ class Match {
   controls() {
     const el = $("controls");
     el.innerHTML = `<button data-a="prev" aria-label="Previous turn">${ui("prev")}</button><button data-a="play" class="main" aria-label="Play"></button><button data-a="next" aria-label="Next turn">${ui("next")}</button>
-      <button data-a="speed" aria-label="Playback speed"></button><button data-a="live">Jump to live</button><div id="time" class="track"><div class="bar-t"><i></i></div><div id="dots" aria-hidden="true"></div><i class="knob"></i><div class="peek" aria-hidden="true"></div><input id="scrub" type="range" min="0" step="1" aria-label="Match position"></div><button data-a="share">${ui("link")}<span>Share</span></button>`;
+      <button data-a="speed" aria-label="Playback speed"></button><button data-a="sound"></button><button data-a="live">Jump to live</button><div id="time" class="track"><div class="bar-t"><i></i></div><div id="dots" aria-hidden="true"></div><i class="knob"></i><div class="peek" aria-hidden="true"></div><input id="scrub" type="range" min="0" step="1" aria-label="Match position"></div><button data-a="share">${ui("link")}<span>Share</span></button>`;
     this.timeline();
     const act = {
       play: () => { if (this.playing) { hold(); this.pause(); } else this.play(); },
       prev: () => { hold(); this.turn(-1); },
       next: () => { hold(); this.turn(1); },
       speed: () => { this.speed = { 1: 2, 2: 4, 4: 8, 8: 1 }[this.speed]; this.status(); },
+      sound: () => Sound.toggle(),
       live: () => { if (!OWN_PAGE) chosen = null; this.seek(this.events.length - 1); this.play(); player.focus({ preventScroll: true }); },
       share: async () => {
         const t = el.querySelector("[data-a=share] span");
         try { await navigator.clipboard.writeText(location.origin + gameUrl(this.info.id)); t.textContent = "Link copied"; } catch { t.textContent = "Couldn't copy"; }
-        setTimeout(() => { t.textContent = "Share"; }, 1600);
+        t.className = "said";
+        setTimeout(() => { t.textContent = "Share"; t.className = ""; }, 1600);
       },
     };
-    el.onclick = (e) => { const b = e.target.closest("button"); if (b && this.info) act[b.dataset.a](); };
+    el.onclick = (e) => { const b = e.target.closest("button"); if (!b || !this.info) return; if (b.dataset.a !== "sound") Sound.play("click", { keep: true }); if (!this.step?.(b.dataset.a)) act[b.dataset.a](); };
     // The keys belong to whoever is in the player, and there not to what uses them itself. A click on the board puts you in it
     const player = document.querySelector("#watch .pan");
     player.tabIndex = -1;
+    const ask = document.createElement("span"); // a click anywhere does it, so this only says so
+    ask.id = "ask"; ask.setAttribute("aria-hidden", "true"); ask.innerHTML = `${ui("sound")}Click for sound`;
+    $("dice").parentElement.append(ask);
+    const speaker = () => {
+      const b = el.querySelector("[data-a=sound]"), on = Sound.ready();
+      b.innerHTML = ui(on ? "sound" : "quiet"); b.title = on ? "Turn sound off (M)" : "Turn sound on (M)"; b.setAttribute("aria-label", "Sound"); b.setAttribute("aria-pressed", on);
+      ask.hidden = !Sound.waiting;
+    };
+    document.addEventListener("sound", speaker); speaker();
     player.addEventListener("keydown", (e) => {
       if (!this.info || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.closest(`input,textarea,select,summary,[contenteditable],#log${e.key === " " ? ",button,a" : ""}`)) return;
-      const a = { " ": "play", ArrowLeft: "prev", ArrowRight: "next" }[e.key];
-      if (a) { e.preventDefault(); act[a](); }
+      const a = { " ": "play", ArrowLeft: "prev", ArrowRight: "next", m: "sound" }[e.key];
+      if (a) { e.preventDefault(); if (!this.step?.(a)) act[a](); } // step: review goes by decisions, not turns
     });
-    document.addEventListener("click", (e) => { const b = e.target.closest("[data-seat]"); if (b && this.info) this.sit(b.dataset.seat || this.seat); });
+    document.addEventListener("click", (e) => { const b = e.target.closest("[data-seat]"); if (b && this.info) { Sound.play("click", { keep: true }); this.sit(b.dataset.seat || this.seat); } });
     new ResizeObserver(() => { if (this.info) { this.drawHands(); this.drawTurn(); } }).observe($("players"));
   }
 
@@ -611,7 +691,9 @@ class Match {
     $("winner")?.remove();
     const c = this.state.winner;
     $("board").insertAdjacentHTML("beforeend", `<div id="winner" style="--c:${pcol(c)}"><i></i><span>Winner</span><b class="serif">${esc(this.names[c]?.name || c)}</b></div>`);
+    if (fresh && this.inView()) { this.calm(); Sound.play("win", { keep: true }); }
     if (!fresh || REDUCED || document.hidden) return;
+    Sound.play("confetti", { after: .05, keep: true });
     const [x, y] = this.board.page([0, 0]);
     for (let i = 0; i < 26; i++) {
       const h = document.createElement("i"), a = i / 26 * Math.PI * 2, d = 120 + (i * 53 % 150);

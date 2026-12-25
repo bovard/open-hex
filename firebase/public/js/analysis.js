@@ -217,7 +217,7 @@ function draw() {
   plot.onclick = (e) => jump(at(e));
 }
 function jump(i) {
-  hold(); match.pause(); match.seek(i);
+  hold(); if (Review.on) Review.at(i); else { match.pause(); match.seek(i); }
   $("watch").scrollIntoView({ behavior: REDUCED ? "auto" : "smooth", block: "start" });
 }
 $("study").addEventListener("click", (e) => {

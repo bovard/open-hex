@@ -165,12 +165,12 @@ class Board {
     this.svg.querySelector(".spot").innerHTML = `<circle cx="${x}" cy="${y}" r="26"/>`;
   }
 
-  // Lift the tiles a roll pays out on
+  // Lift the tiles a roll pays out on. Returns where they are, across the page
   roll(total) {
     for (const t of this.land.querySelectorAll(".tile.hit")) t.classList.remove("hit");
-    if (!total) return;
+    if (!total) return [];
     void this.land.getBoundingClientRect();
-    for (const t of this.land.querySelectorAll(`.tile[data-n="${Number(total)}"]:not(.blocked)`)) t.classList.add("hit");
+    return [...this.land.querySelectorAll(`.tile[data-n="${Number(total)}"]:not(.blocked)`)].map((t) => { t.classList.add("hit"); const r = t.getBoundingClientRect(); return r.left + r.width / 2 + scrollX; });
   }
 
   // Which tiles a building touches

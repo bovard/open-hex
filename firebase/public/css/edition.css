@@ -257,7 +257,14 @@ th button,.more,.watch {padding-inline:0}
 .pt svg {width:14px;height:14px;fill:#141716;--k:#141716;--l:#141716}
 .pt .ic {width:18px;height:18px}
 /* The timeline sits with the buttons that drive it, as on any video */
-#controls {flex-wrap:nowrap}
+#controls {flex-wrap:nowrap;container-type:inline-size}
+#controls [data-a=sound] {color:var(--dim)}
+#controls [data-a=sound][aria-pressed=true] {color:inherit}
+#ask {position:absolute;left:12px;bottom:12px;z-index:3;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:var(--r);background:#0009;color:#fff;font-size:var(--detail);pointer-events:none}
+#ask[hidden] {display:none}
+#ask .ui {width:18px;height:18px}
+/* In a narrow player Share is its icon alone, until it has something to say */
+@container(max-width:600px) {#controls [data-a=share] span:not(.said) {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
 #time {position:relative;flex:1;height:44px;margin-inline:16px}
 #time:has(:focus-visible) {outline:2px solid var(--focus);outline-offset:4px;border-radius:4px}
 .bar-t {position:absolute;inset:20px 0;background:var(--up);border-radius:2px;overflow:hidden}
@@ -270,8 +277,15 @@ th button,.more,.watch {padding-inline:0}
 .peek b:first-child {margin-right:8px}
 #time.on .peek {opacity:1}
 .dock {gap:8px;padding-top:4px}
-#board {max-width:calc((100svh/var(--z) - 436px)*1.09)}
-.felt:has(+#tray:not([hidden])) #board {max-width:calc((100svh/var(--z) - 559px)*1.09)}
+/* --b: the widest board that still fits the window. --rest: the height everything around it needs */
+.pan.live {--rest:436px;--b:max(380px,(100svh/var(--z) - var(--rest))*1.09)}
+#board {max-width:var(--b)}
+.felt:has(+#tray:not([hidden])) #board {max-width:calc(var(--b) - 134px)}
+/* Short windows: the points are already beside every name, so the board takes the race's room */
+@media(min-width:821px) and (max-height:900px) {
+ .pan.live {--rest:312px}
+ #race {display:none}
+}
 @media(max-width:820px) {
  #controls {flex-wrap:wrap}
  #time {flex:1 0 100%;order:-1;margin-inline:0}

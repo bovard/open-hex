@@ -82,6 +82,7 @@ h1,h2,h3{font-family:var(--display);line-height:1.05;text-wrap:balance}
 
 /* Real cubes, so a roll tumbles */
 #dice{display:flex;gap:13px;transition:opacity .2s}#dice.off{opacity:0}
+#total{position:absolute;left:50%;bottom:calc(100% + 12px);width:38px;height:38px;margin-left:-19px;display:grid;place-items:center;border-radius:50%;background:#fbf3df;color:#2d2a27;box-shadow:0 2px 0 #0004;font:600 21px/1 var(--font);font-variant-numeric:tabular-nums lining-nums}#total[hidden]{display:none}#total.seven{color:#c3201b}
 .die{width:34px;height:34px;perspective:420px}
 .cube{display:block;position:relative;width:100%;height:100%;transform-style:preserve-3d}
 .f{position:absolute;inset:0;display:grid;grid:repeat(3,1fr)/repeat(3,1fr);place-items:center;padding:5px;border-radius:5px;background:#fcf5e3;border:1px solid #cfc2a6}
