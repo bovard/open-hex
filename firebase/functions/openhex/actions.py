@@ -31,6 +31,10 @@ class Action:
     counter_to: int | None = None                    # proposeTrade: the offer being countered
 
     def edge(self) -> Edge | None:
+        """The edge `vertices` names, None if no edge can join the two."""
         if self.vertices is None:
             return None
-        return Edge.between(self.vertices[0], self.vertices[1])
+        try:
+            return Edge.between(self.vertices[0], self.vertices[1])
+        except ValueError:
+            return None

@@ -81,8 +81,11 @@ class Board:
         return any(h in hexes for h in v.adjacent_hexes())
 
     def is_edge_on_board(self, e: Edge) -> bool:
-        """Edge borders at least one tile on the board (the two hexes flanking
-        an edge are exactly the hexes shared by both of its vertices)."""
+        """Edge joins two neighboring vertices and borders at least one tile on
+        the board (the two hexes flanking an edge are exactly the hexes shared
+        by both of its vertices; opposite corners of a hex share one too)."""
+        if e.v2 not in e.v1.adjacent_vertices():
+            return False
         hexes = self.hex_locations()
         shared = set(e.v1.adjacent_hexes()) & set(e.v2.adjacent_hexes())
         return any(h in hexes for h in shared)
