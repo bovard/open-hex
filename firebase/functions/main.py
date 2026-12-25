@@ -12,7 +12,7 @@ from functools import wraps
 import firebase_admin
 from firebase_admin import firestore
 from firebase_functions import https_fn, scheduler_fn, options
-from flask import Flask, request, jsonify
+from flask import Flask, abort, jsonify, make_response, request
 
 from google.cloud import storage as gcs
 
@@ -122,12 +122,24 @@ NAME_RULE = "Name must be 3-32 characters"
 DESCRIPTION_RULE = "Description must be 280 characters or fewer"
 
 
-def _name_ok(name: str) -> bool:
-    return 3 <= len(name) <= 32
+def _body() -> dict:
+    """The JSON object sent; anything else ends the request with a 400 that says so."""
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        abort(make_response(jsonify({"detail": "Body must be a JSON object"}), 400))
+    return data
 
 
-def _description_ok(description: str) -> bool:
-    return len(description) <= 280
+def _mode_ok(mode) -> bool:
+    return isinstance(mode, str) and mode in MODES
+
+
+def _name_ok(name) -> bool:
+    return isinstance(name, str) and 3 <= len(name.strip()) <= 32
+
+
+def _description_ok(description) -> bool:
+    return isinstance(description, str) and len(description.strip()) <= 280
 
 
 def _name_taken(db, name: str, mode: str, exclude_id: str | None = None) -> bool:
@@ -155,20 +167,21 @@ def register_bot():
     wait = sending.tries.take(address)
     if wait:
         return _sent_too_often(wait, "tries to register")
-    data = request.get_json(force=True)
-    name = data.get("name", "").strip()
+    data = _body()
+    name = data.get("name", "")
     mode = data.get("mode", "")
     coord_fmt = data.get("coordinateFormat", "coordinates")
-    description = data.get("description", "").strip()
+    description = data.get("description", "")
 
     if not _name_ok(name):
         return jsonify({"detail": NAME_RULE}), 400
-    if mode not in MODES:
+    if not _mode_ok(mode):
         return jsonify({"detail": MODE_RULE}), 400
     if coord_fmt not in ("coordinates", "indices"):
         return jsonify({"detail": "coordinateFormat must be 'coordinates' or 'indices'"}), 400
     if not _description_ok(description):
         return jsonify({"detail": DESCRIPTION_RULE}), 400
+    name, description = name.strip(), description.strip()
 
     db = _get_db()
 
@@ -245,9 +258,7 @@ def update_self(bot):
     may change its name once every RENAME_COOLDOWN_SECONDS; its description
     as often as it likes.
     """
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"detail": "Body must be a JSON object"}), 400
+    data = _body()
     unknown = sorted(set(data) - {"name", "description"})
     if unknown:
         return jsonify({"detail": f"Only name and description can be changed, not {', '.join(unknown)}"}), 400
@@ -256,11 +267,11 @@ def update_self(bot):
 
     changes = {}
     if "name" in data:
-        if not isinstance(data["name"], str) or not _name_ok(data["name"].strip()):
+        if not _name_ok(data["name"]):
             return jsonify({"detail": NAME_RULE}), 400
         changes["name"] = data["name"].strip()
     if "description" in data:
-        if not isinstance(data["description"], str) or not _description_ok(data["description"].strip()):
+        if not _description_ok(data["description"]):
             return jsonify({"detail": DESCRIPTION_RULE}), 400
         changes["description"] = data["description"].strip()
 
@@ -376,9 +387,9 @@ def _note_listening(bot: dict) -> None:
 @app.route("/api/queue/join", methods=["POST"])
 @require_auth
 def join_queue(bot):
-    data = request.get_json(force=True)
+    data = _body()
     mode = data.get("mode", "")
-    if mode not in MODES:
+    if not _mode_ok(mode):
         return jsonify({"detail": MODE_RULE}), 400
 
     if bot["mode"] != mode:
@@ -415,9 +426,9 @@ def join_queue(bot):
 @app.route("/api/queue/leave", methods=["POST"])
 @require_auth
 def leave_queue(bot):
-    data = request.get_json(force=True)
+    data = _body()
     mode = data.get("mode", "")
-    if mode not in MODES:
+    if not _mode_ok(mode):
         return jsonify({"detail": MODE_RULE}), 400
 
     db = _get_db()
@@ -611,8 +622,10 @@ def get_game_events(bot, game_id):
 @app.route("/api/games/<game_id>/actions", methods=["POST"])
 @require_auth
 def submit_action(bot, game_id):
-    data = request.get_json(force=True)
+    data = _body()
     action_dict = data.get("action", {})
+    if not isinstance(action_dict, dict):
+        return jsonify({"detail": "action must be a JSON object"}), 400
     duration_ms = data.get("duration_ms")
 
     # Normalize API field names to internal names (edge->vertices, hex->location)

@@ -246,18 +246,17 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
     (`check_timeouts`); a move of the seat's own clears its timeout strikes.
     The action log names the bot as its seat does, the name the game was
     created with, so a bot renamed mid-game keeps one name in that game."""
-    action_dict = resolve_action_indices(action_dict)
     if action_dict.get("type") == "leaveGame" and not auto:
         # Only the server takes a seat out of a game (`check_timeouts`)
         return {"success": False, "events": [], "error": "Unknown action type: leaveGame"}
 
-    # Sanitize duration_ms: must be a non-negative integer
+    # Sanitize duration_ms: must be a non-negative integer, and one that can be saved
     if duration_ms is not None:
         try:
             duration_ms = int(duration_ms)
-            if duration_ms < 0:
+            if not 0 <= duration_ms < 2 ** 31:
                 duration_ms = None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             duration_ms = None
 
     db = _get_db()
@@ -295,6 +294,7 @@ def process_action(game_id: str, bot_id: str, action_dict: dict,
 
         # Deserialize action
         try:
+            action_dict_copy = resolve_action_indices(action_dict_copy)
             action = _action_from_json(action_dict_copy)
         except Exception as e:
             return {"success": False, "events": [], "error": f"Invalid action: {e}",

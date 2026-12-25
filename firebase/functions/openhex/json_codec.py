@@ -67,10 +67,17 @@ for _i, (_a, _b) in enumerate(EDGE_INDEX_TABLE):
     _EDGE_TO_INDEX[(_b, _a)] = _i
 
 
+def _at(table: list, index: int, what: str):
+    """The place with this index. A negative one is no place, not one from the end."""
+    if not 0 <= index < len(table):
+        raise ValueError(f"there is no {what} {index}, they go from 0 to {len(table) - 1}")
+    return table[index]
+
+
 def _resolve_hex(val):
     """Accept an integer index or {x,y,z} dict for a hex location."""
     if isinstance(val, int):
-        x, y, z = HEX_INDEX_TABLE[val]
+        x, y, z = _at(HEX_INDEX_TABLE, val, "hex")
         return {"x": x, "y": y, "z": z}
     return val
 
@@ -78,7 +85,7 @@ def _resolve_hex(val):
 def _resolve_vertex(val):
     """Accept an integer index or {x,y,z} dict for a vertex location."""
     if isinstance(val, int):
-        x, y, z = VERTEX_INDEX_TABLE[val]
+        x, y, z = _at(VERTEX_INDEX_TABLE, val, "vertex")
         return {"x": x, "y": y, "z": z}
     return val
 
@@ -86,7 +93,7 @@ def _resolve_vertex(val):
 def _resolve_edge(val):
     """Accept an integer index or [{x,y,z},{x,y,z}] list for an edge."""
     if isinstance(val, int):
-        (x1, y1, z1), (x2, y2, z2) = EDGE_INDEX_TABLE[val]
+        (x1, y1, z1), (x2, y2, z2) = _at(EDGE_INDEX_TABLE, val, "edge")
         return [{"x": x1, "y": y1, "z": z1}, {"x": x2, "y": y2, "z": z2}]
     return val
 
@@ -612,6 +619,8 @@ def _action_to_json(a: Action) -> dict:
 
 
 def _action_from_json(d: dict) -> Action:
+    if not isinstance(d.get("type"), str):
+        raise ValueError("type must be a string")
     resources = None
     if "resources" in d:
         if isinstance(d["resources"], list):

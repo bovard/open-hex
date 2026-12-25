@@ -81,8 +81,9 @@ class WhatABotSends(SendingCase):
     def test_so_does_what_makes_an_error(self):
         self.main.app.config["PROPAGATE_EXCEPTIONS"] = False
         self.addCleanup(self.main.app.config.__setitem__, "PROPAGATE_EXCEPTIONS", None)
-        with mock.patch.object(self.main.app, "log_exception"):
-            answers = [self.send(action="endTurn").status_code for _ in range(21)]
+        with mock.patch.object(self.main.app, "log_exception"), \
+                mock.patch.object(self.main, "process_action", side_effect=RuntimeError("busy")):
+            answers = [self.send().status_code for _ in range(21)]
         self.assertEqual(answers, [500] * 20 + [429])
 
     def test_an_accepted_move_gives_back_its_own_and_no_more(self):
