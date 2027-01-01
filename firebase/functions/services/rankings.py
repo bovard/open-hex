@@ -231,7 +231,8 @@ def update_ratings(db, mode: str, now: datetime | None = None) -> dict:
     """Refit `mode` and write each bot's elo{mode}, eloSe{mode}, rank{mode}
     and ratedGames{mode}; `ratings/{mode}` records the run. A bot that is no
     longer active keeps its last rating, which the matchmaker starts from if
-    it returns, and loses its rank."""
+    it returns, and loses its rank. A retired bot has no rank either, but while
+    active it is still fitted, so retiring it moves no other bot's rating."""
     now = now or datetime.now(timezone.utc)
     started = time.monotonic()
     cutoff = now - timedelta(days=cfg.ACTIVE_DAYS)
@@ -248,12 +249,13 @@ def update_ratings(db, mode: str, now: datetime | None = None) -> dict:
 
     rank, writes = 0, []
     for bot_id, r in order(ratings):
-        if not r["provisional"]:
+        ranked = not r["provisional"] and not bots[bot_id].get("retiredAt")
+        if ranked:
             rank += 1
         writes.append((bot_id, {
             f"elo{mode}": r["rating"],
             f"eloSe{mode}": r["se"],
-            f"rank{mode}": None if r["provisional"] else rank,
+            f"rank{mode}": rank if ranked else None,
             f"ratedGames{mode}": r["games"],
         }))
     for bot_id, d in bots.items():

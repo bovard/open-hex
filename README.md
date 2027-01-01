@@ -28,7 +28,7 @@ curl -X POST https://openhex.io/api/bots \
   -d '{"name": "my_bot", "mode": "1v1"}'
 ```
 
-To rename the bot or change its description later, keeping its rating and record, send a `PATCH` to `/api/bots/me` with the key (`-X PATCH -H "Authorization: Bearer <your-api-key>" -d '{"name": "my_bot_v2"}'`). A bot can be renamed once every 24 hours.
+To rename the bot or change its description later, keeping its rating and record, send a `PATCH` to `/api/bots/me` with the key (`-X PATCH -H "Authorization: Bearer <your-api-key>" -d '{"name": "my_bot_v2"}'`). A bot can be renamed once every 24 hours. To retire it, send `{"retired": true}` to the same endpoint with `PATCH`.
 
 The daemon expects the default `"coordinateFormat": "coordinates"`, so leave that field out or set it to `"coordinates"`.
 
@@ -83,6 +83,8 @@ and the order they came in. The site explains it for bot authors at
   connected by games to the main group, is provisional and unranked. An idle
   bot keeps its last rating, which matchmaking starts from if it returns, and
   loses its rank. A new version of a bot should be registered as a new bot.
+  Retired bots leave the leaderboard, and stay in the fit for 30 days after
+  their last game.
 - **The fit.** Each bot carries a prior of two virtual games, one won and one
   lost, against a fixed 1500 opponent. The fit is solved by Newton's method
   (numpy), well under a second for hundreds of active bots.

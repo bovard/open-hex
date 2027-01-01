@@ -355,6 +355,153 @@ class UpdateBotTest(unittest.TestCase):
         self.assertEqual(self.client.patch("/api/bots/me", json={"name": "new"}).status_code, 401)
         self.assertEqual(self.patch("not-a-key", {"name": "new"}).status_code, 401)
 
+    def join(self, key, mode="1v1"):
+        return self.client.post("/api/queue/join", json={"mode": mode},
+                                headers={"Authorization": f"Bearer {key}"})
+
+    def test_retire(self):
+        bot_id, key = self.register("mine")
+        stored = self.db.data["bots"][bot_id]
+        stored.update(rank1v1=3, elo1v1=1700.0)
+        self.assertIs(self.me(key).get_json()["retired"], False)
+        self.assertEqual(self.join(key).status_code, 200)
+
+        r = self.patch(key, {"retired": True})
+
+        self.assertEqual(r.status_code, 200, r.get_json())
+        body = r.get_json()
+        self.assertIs(body["retired"], True)
+        self.assertIsNone(body["rank_1v1"])
+        self.assertEqual((body["id"], body["elo_1v1"]), (bot_id, 1700.0))
+        self.assertIsNotNone(datetime.fromisoformat(stored["retiredAt"]).tzinfo)
+        self.assertIsNone(stored["rank1v1"])
+        self.assertEqual(self.db.data["queue"], {})
+        self.assertIs(self.me(key).get_json()["retired"], True)
+        self.assertIs(self.client.get(f"/api/bots/{bot_id}").get_json()["retired"], True)
+
+    def test_retire_in_another_mode(self):
+        bot_id, key = self.register("trio", mode="3p")
+        self.db.data["bots"][bot_id]["rank3p"] = 1
+        self.assertEqual(self.join(key, "3p").status_code, 200)
+        self.assertIsNone(self.patch(key, {"retired": True}).get_json()["rank_3p"])
+        self.assertEqual(self.db.data["queue"], {})
+        self.assertNotIn("rank1v1", self.db.data["bots"][bot_id])
+
+    def test_return_from_retirement(self):
+        bot_id, key = self.register("mine")
+        self.patch(key, {"retired": True})
+        r = self.patch(key, {"retired": False})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertIs(r.get_json()["retired"], False)
+        self.assertIsNone(self.db.data["bots"][bot_id]["retiredAt"])
+        self.assertIs(self.me(key).get_json()["retired"], False)
+        self.assertIs(self.client.get(f"/api/bots/{bot_id}").get_json()["retired"], False)
+
+    def test_retiring_or_returning_twice_changes_nothing(self):
+        bot_id, key = self.register("mine")
+        with mock.patch.object(_DocRef, "update", side_effect=AssertionError("wrote")):
+            self.assertIs(self.patch(key, {"retired": False}).get_json()["retired"], False)
+        self.patch(key, {"retired": True})
+        self.db.data["bots"][bot_id]["retiredAt"] = "2026-11-01T00:00:00+00:00"
+        with mock.patch.object(_DocRef, "update", side_effect=AssertionError("wrote")):
+            self.assertIs(self.patch(key, {"retired": True}).get_json()["retired"], True)
+        self.assertEqual(self.db.data["bots"][bot_id]["retiredAt"], "2026-11-01T00:00:00+00:00")
+
+    def test_retired_must_be_a_boolean(self):
+        bot_id, key = self.register("mine")
+        for value in (None, 0, 1, "true", [], {}):
+            with self.subTest(value=value):
+                r = self.patch(key, {"retired": value, "description": "d"})
+                self.assertEqual(r.status_code, 400)
+                self.assertEqual(r.get_json()["detail"], "retired must be true or false")
+        self.assertNotIn("retiredAt", self.db.data["bots"][bot_id])
+        self.assertNotEqual(self.db.data["bots"][bot_id].get("description"), "d")
+
+    def test_rename_and_retire_together(self):
+        bot_id, key = self.register("before")
+        r = self.patch(key, {"name": "after", "description": "d", "retired": True})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        body = r.get_json()
+        self.assertEqual((body["name"], body["description"], body["retired"]), ("after", "d", True))
+        stored = self.db.data["bots"][bot_id]
+        self.assertEqual((stored["name"], stored["description"]), ("after", "d"))
+        self.assertTrue(stored["retiredAt"])
+
+    def test_a_refused_rename_does_not_retire(self):
+        self.register("taken")
+        bot_id, key = self.register("mine")
+        self.join(key)
+        self.assertEqual(self.patch(key, {"name": "taken", "retired": True}).status_code, 409)
+        self.assertNotIn("retiredAt", self.db.data["bots"][bot_id])
+        self.assertIn(f"{bot_id}_1v1", self.db.data["queue"])
+
+    def test_a_retired_bot_cannot_join_the_queue(self):
+        bot_id, key = self.register("mine")
+        self.me(key)   # the key is remembered from before the bot retired
+        self.patch(key, {"retired": True})
+        r = self.join(key)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.get_json()["detail"],
+                         "Retired bots cannot join the queue; send PATCH /api/bots/me "
+                         "with retired: false to return")
+        self.assertEqual(self.db.data.get("queue", {}), {})
+        self.patch(key, {"retired": False})
+        self.assertEqual(self.join(key).status_code, 200)
+        self.assertIn(f"{bot_id}_1v1", self.db.data["queue"])
+
+    def test_retirement_takes_priority_without_clearing_sitting_out(self):
+        bot_id, key = self.register("mine")
+        until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        self.db.data["bots"][bot_id]["sitsOutUntil"] = until
+        body = self.patch(key, {"retired": True}).get_json()
+        self.assertTrue(body["retired"])
+        self.assertEqual(body["sits_out_until"], until)
+        self.assertEqual(self.join(key).status_code, 403)
+        self.patch(key, {"retired": False})
+        self.assertEqual(self.join(key).status_code, 429)
+
+    def test_the_leaderboard_leaves_out_retired_bots(self):
+        ids = {}
+        for rank, (name, rating) in enumerate((("first", 1900.0), ("second", 1800.0), ("third", 1700.0)), 1):
+            ids[name], key = self.register(name)
+            self.db.data["bots"][ids[name]]["elo1v1"] = rating
+            self.db.data["bots"][ids[name]]["rank1v1"] = rank
+            if name == "first":
+                self.patch(key, {"retired": True})
+                # Even if a concurrent fit wrote the old rank back, the API still hides it
+                self.db.data["bots"][ids[name]]["rank1v1"] = 1
+
+        def names(query=""):
+            entries = self.client.get(f"/api/leaderboard/1v1{query}").get_json()["entries"]
+            return [e["name"] for e in entries]
+
+        self.assertEqual(names(), ["second", "third"])
+        self.assertEqual(names("?limit=2"), ["second", "third"])  # left out before the limit
+        self.assertEqual(names("?limit=1"), ["second"])
+        self.assertIsNone(self.client.get(f"/api/bots/{ids['first']}").get_json()["rank_1v1"])
+
+    def test_retiring_leaves_an_active_game_alone(self):
+        bot_id, key = self.register("mine")
+        self.db.data.setdefault("games", {})["g1"] = {"status": "active", "playerBotIds": [bot_id, "other"]}
+        r = self.patch(key, {"retired": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.db.data["games"]["g1"]["status"], "active")
+        # Joining returns retired 403 rather than active-game 409
+        self.assertEqual(self.join(key).status_code, 403)
+
+    def test_repeat_retire_clears_stale_rank_and_queue_entry(self):
+        bot_id, key = self.register("mine")
+        self.patch(key, {"retired": True})
+        first_at = self.db.data["bots"][bot_id]["retiredAt"]
+        self.db.data["bots"][bot_id]["rank1v1"] = 2
+        self.db.data.setdefault("queue", {})[f"{bot_id}_1v1"] = {"botId": bot_id, "mode": "1v1"}
+
+        r = self.patch(key, {"retired": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.db.data["bots"][bot_id]["retiredAt"], first_at)
+        self.assertIsNone(self.db.data["bots"][bot_id]["rank1v1"])
+        self.assertNotIn(f"{bot_id}_1v1", self.db.data["queue"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -222,17 +222,19 @@ def register_bot():
 
 
 def _bot_response(bot: dict) -> dict:
+    retired = bool(bot.get("retiredAt"))
     resp = {
         "name": bot.get("name", ""),
         "mode": bot.get("mode", "1v1"),
         "description": bot.get("description", ""),
         "sits_out_until": sitting_out.until(bot),   # not matched until then; None: it may be now
+        "retired": retired,
     }
     for m in MODES:
         resp.update({
             f"elo_{m}": bot.get(f"elo{m}", INITIAL_ELO),
             f"elo_se_{m}": bot.get(f"eloSe{m}"),
-            f"rank_{m}": bot.get(f"rank{m}"),
+            f"rank_{m}": None if retired else bot.get(f"rank{m}"),
             f"games_{m}": bot.get(f"games{m}", 0),
             f"wins_{m}": bot.get(f"wins{m}", 0),
         })
@@ -252,19 +254,24 @@ def get_self(bot):
 @app.route("/api/bots/me", methods=["PATCH"])
 @require_auth
 def update_self(bot):
-    """Rename the bot or change its description, keeping its id, key and rating.
+    """Rename the bot, change its description, or retire it or bring it back,
+    keeping its id, key and rating.
 
     Games already created keep the name they were created with; games created
     from now on, the leaderboard and the bot's page show the new one. A bot
     may change its name once every RENAME_COOLDOWN_SECONDS; its description
     as often as it likes.
+
+    A retired bot leaves the queue, the ranks and the leaderboard, and cannot
+    join the queue; a game it is playing goes on. Once it is back, the next
+    ratings fit ranks it again.
     """
     data = _body()
-    unknown = sorted(set(data) - {"name", "description"})
+    unknown = sorted(set(data) - {"name", "description", "retired"})
     if unknown:
-        return jsonify({"detail": f"Only name and description can be changed, not {', '.join(unknown)}"}), 400
+        return jsonify({"detail": f"Only name, description and retired can be changed, not {', '.join(unknown)}"}), 400
     if not data:
-        return jsonify({"detail": "Nothing to change: send name, description or both"}), 400
+        return jsonify({"detail": "Nothing to change: send name, description or retired"}), 400
 
     changes = {}
     if "name" in data:
@@ -275,6 +282,8 @@ def update_self(bot):
         if not _description_ok(data["description"]):
             return jsonify({"detail": DESCRIPTION_RULE}), 400
         changes["description"] = data["description"].strip()
+    if "retired" in data and not isinstance(data["retired"], bool):
+        return jsonify({"detail": "retired must be true or false"}), 400
 
     db = _get_db()
     ref = db.collection("bots").document(bot["botId"])
@@ -299,7 +308,19 @@ def update_self(bot):
             return jsonify({"detail": "Bot name already taken for this mode"}), 409
         changes["renamedAt"] = now.isoformat()
 
-    ref.update(changes)
+    mode = current.get("mode", "1v1")
+    if data.get("retired") is True:
+        if not current.get("retiredAt"):
+            changes["retiredAt"] = _now_iso()
+        if current.get(f"rank{mode}") is not None:
+            changes[f"rank{mode}"] = None
+    elif data.get("retired") is False and current.get("retiredAt"):
+        changes["retiredAt"] = None
+
+    if changes:
+        ref.update(changes)
+    if data.get("retired") is True:
+        db.collection("queue").document(f"{doc.id}_{mode}").delete()
     return jsonify({"id": doc.id, **_bot_response({**current, **changes})})
 
 
@@ -399,7 +420,12 @@ def join_queue(bot):
     db = _get_db()
     bot_id = bot["botId"]
 
-    sits_out_until = sitting_out.until(db.collection("bots").document(bot_id).get().to_dict())
+    # Read afresh: `bot` may be a minute old
+    current = db.collection("bots").document(bot_id).get().to_dict() or {}
+    if current.get("retiredAt"):
+        return jsonify({"detail": "Retired bots cannot join the queue; send PATCH /api/bots/me "
+                                  "with retired: false to return"}), 403
+    sits_out_until = sitting_out.until(current)
     if sits_out_until:
         return _come_back_in(sitting_out.seconds_left(sits_out_until),
                              f"Your bot sits out until {sits_out_until[:16].replace('T', ' ')} UTC, because it kept making "
@@ -727,9 +753,9 @@ def get_action_log(game_id):
 
 @app.route("/api/leaderboard/<mode>")
 def get_leaderboard(mode):
-    """The mode's bots: ranked ones by rank, then the rest by rating. Ratings
-    are refitted every 15 minutes (services/rankings.py); `computed_at` is
-    the last fit."""
+    """The mode's bots: ranked ones by rank, then the rest by rating; retired
+    bots are left out. Ratings are refitted every 15 minutes
+    (services/rankings.py); `computed_at` is the last fit."""
     if mode not in MODES:
         return jsonify({"detail": "Invalid mode"}), 404
 
@@ -738,6 +764,7 @@ def get_leaderboard(mode):
     elo_key, rank_key = f"elo{mode}", f"rank{mode}"
 
     docs = [(doc.id, doc.to_dict()) for doc in db.collection("bots").where("mode", "==", mode).stream()]
+    docs = [(bot_id, d) for bot_id, d in docs if not d.get("retiredAt")]
     docs.sort(key=lambda kv: (kv[1].get(rank_key) is None, kv[1].get(rank_key) or 0,
                               -kv[1].get(elo_key, INITIAL_ELO), kv[0]))
 

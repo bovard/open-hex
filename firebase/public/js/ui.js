@@ -85,15 +85,15 @@ const activeGames = async (mode) => (await query("games", { where: [["status", "
 const once = (fn) => { let p; return () => p || (p = fn().catch((e) => { p = null; throw e; })); };
 const Bots = {
   all: once(async () => {
-    const per = ["trading", "elo", "eloSe", "rank", "games", "wins", "turnMs", "turns", "turnMinMs", "turnMaxMs"], list = await query("bots", { select: ["name", "mode", "description", "lastGameAt", "listenedAt", "createdAt", "sitsOutUntil", ...MODES.flatMap((m) => per.map((k) => k + m))] });
+    const per = ["trading", "elo", "eloSe", "rank", "games", "wins", "turnMs", "turns", "turnMinMs", "turnMaxMs"], list = await query("bots", { select: ["name", "mode", "description", "lastGameAt", "listenedAt", "createdAt", "sitsOutUntil", "retiredAt", ...MODES.flatMap((m) => per.map((k) => k + m))] });
     return new Map(list.map((b) => {
       const m = b.mode || "1v1", games = b[`games${m}`] || 0, wins = b[`wins${m}`] || 0;
-      return [b.id, { id: b.id, name: b.name, mode: m, about: b.description || "", rating: Math.round(b[`elo${m}`] || 1500), se: b[`eloSe${m}`], rank: b[`rank${m}`] || null, games, wins, wr: games ? Math.round(wins / games * 100) : 0, time: b[`turns${m}`] ? b[`turnMs${m}`] / b[`turns${m}`] / 1000 : null, fastest: b[`turnMinMs${m}`] / 1000, slowest: b[`turnMaxMs${m}`] / 1000, last: b.lastGameAt, listened: b.listenedAt, joined: b.createdAt, out: b.sitsOutUntil, trading: b[`trading${m}`] || null }];
+      return [b.id, { id: b.id, name: b.name, mode: m, about: b.description || "", rating: Math.round(b[`elo${m}`] || 1500), se: b[`eloSe${m}`], rank: b[`rank${m}`] || null, games, wins, wr: games ? Math.round(wins / games * 100) : 0, time: b[`turns${m}`] ? b[`turnMs${m}`] / b[`turns${m}`] / 1000 : null, fastest: b[`turnMinMs${m}`] / 1000, slowest: b[`turnMaxMs${m}`] / 1000, last: b.lastGameAt, listened: b.listenedAt, joined: b.createdAt, out: b.sitsOutUntil, retired: b.retiredAt || null, trading: b[`trading${m}`] || null }];
     }));
   }),
   // Ranked bots, strongest first. A mode nobody has played lately has none: then its best of all time
   async top(mode, n) {
-    const bots = [...(await this.all()).values()].filter((b) => b.mode === mode && b.games > 0), ranked = bots.filter((b) => b.rank).sort((a, b) => a.rank - b.rank);
+    const bots = [...(await this.all()).values()].filter((b) => b.mode === mode && !b.retired && b.games > 0), ranked = bots.filter((b) => b.rank).sort((a, b) => a.rank - b.rank);
     return { mode, quiet: !ranked.length, bots: (ranked.length ? ranked : bots.sort((a, b) => b.rating - a.rating)).slice(0, n) };
   },
 };
@@ -189,7 +189,7 @@ const luck = (b) => b.wr / (100 / SEATS[b.mode]);
 hint("[data-bot],a[href^='/bots/']", async (a) => {
   const id = a.dataset.bot || idOf(new URL(a.href).pathname), b = (await Bots.all()).get(id);
   if (!b || a.closest("[data-nohint]")) return "";
-  return `<div class="t-bot"><span class="lab">${b.rank ? `Rank ${b.rank}, ` : ""}${NAME[b.mode]}</span><b class="serif">${esc(b.name)}</b>
+  return `<div class="t-bot"><span class="lab">${b.retired ? "Retired, " : b.rank ? `Rank ${b.rank}, ` : ""}${NAME[b.mode]}</span><b class="serif">${esc(b.name)}</b>
     <dl><div><dt>Rating</dt><dd>${b.games ? num(b.rating) : "–"}</dd></div><div><dt>Won</dt><dd>${b.games ? `${b.wr}%` : "–"}</dd></div><div><dt>Games</dt><dd>${num(b.games)}</dd></div></dl>${b.about ? `<p>${esc(b.about.length > 130 ? `${b.about.slice(0, 128)}…` : b.about)}</p>` : ""}</div>`;
 }, 160);
 // A finished match: the board it ended on, and the final score

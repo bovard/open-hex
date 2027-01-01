@@ -294,6 +294,29 @@ class StaleEntries(MatchmakerCase):
         self.match("4p")
         self.assertEqual(sorted(self.tables[0]), ["a", "b", "c", "d"])
 
+    def test_a_retired_bot_is_dropped_from_the_queue(self):
+        self.bots("1v1", {"a": 1500, "b": 1600, "gone": 1590}, gone={"retiredAt": self.ago(5)})
+        self.join("1v1", "gone", "a", "b")
+        self.assertEqual(self.match("1v1", jitter=False), ["game-1"])
+        self.assertEqual(self.tables, [["b", "a"]])
+        self.assertEqual(self.queued(), [])
+
+    def test_a_bot_back_from_retirement_is_matched(self):
+        self.bots("1v1", {"a": 1500, "b": 1600}, a={"retiredAt": None})
+        self.join("1v1", "a", "b")
+        self.assertEqual(self.match("1v1"), ["game-1"])
+
+    def test_too_few_left_without_the_retired(self):
+        for retired, left in (("a", ["b"]), ("ab", [])):
+            with self.subTest(retired=retired):
+                self.db.data.clear()
+                self.bots("1v1", {"a": 1500, "b": 1600},
+                          **{b: {"retiredAt": self.ago(5)} for b in retired})
+                self.join("1v1", "a", "b")
+                self.assertEqual(self.match("1v1"), [])
+                self.assertEqual(self.tables, [])
+                self.assertEqual(self.queued(), left)
+
 
 class OneVersusOne(MatchmakerCase):
     def test_pairs_the_seed_with_the_nearest_rating(self):

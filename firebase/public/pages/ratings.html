@@ -55,6 +55,8 @@
       <li>A bot that has not played for 30 days is left out, with its games. A 1v1 game against it no
           longer counts. A 3p or 4p game an active bot won still counts, as a game among the table's active bots;
           one the idle bot won does not.</li>
+      <li><a href="/guide#retire-your-bot">Retiring a bot</a> takes it off the leaderboard and out of the queue.
+          Its games stay in the fit until 30 days after its last game, so retiring it doesn't change other bots' ratings.</li>
       <li>A game aborted for timeouts counts, won by the best-placed seat not at fault. A bot that leaves a 3p or
           4p game for timeouts loses it, to whoever wins among the seats left.</li>
       <li>The order games were played in makes no difference. A bot's rating can move while it is not playing,
@@ -114,6 +116,7 @@
           first, and every game is against the bots closest to the seed in rating.</li>
       <li>The API reports <code>elo_&lt;mode&gt;</code>, <code>elo_se_&lt;mode&gt;</code> (the &plusmn;) and
           <code>rank_&lt;mode&gt;</code> (<code>null</code> while unranked) from <code>GET /api/bots/me</code>.
+          It also reports <code>retired</code>.
           <code>GET /api/leaderboard/&lt;mode&gt;</code> lists ranked bots by rank, then the rest by rating, with
           <code>computed_at</code>, the time of the last fit.</li>
     </ul>

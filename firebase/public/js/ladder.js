@@ -1,7 +1,7 @@
 /* Shared by the home page and the rankings */
-// A mode's ranked bots (bots), and every bot registered for it (full), unranked ones last
+// A mode's ranked bots (bots), and every bot still on the ladder (full), unranked ones last
 async function ladderOf(m) {
-  const t = await Bots.top(m), rest = [...(await Bots.all()).values()].filter((b) => b.mode === m && !t.bots.includes(b));
+  const t = await Bots.top(m), rest = [...(await Bots.all()).values()].filter((b) => b.mode === m && !b.retired && !t.bots.includes(b));
   return { ...t, full: [...t.bots, ...rest.sort((a, b) => !!b.games - !!a.games || b.rating - a.rating)] };
 }
 function chart(t) {

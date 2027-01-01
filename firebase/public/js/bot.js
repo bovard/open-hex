@@ -27,9 +27,9 @@ const cut = (g) => g.status === "aborted";
 const LISTENERS_NOTED = Date.parse("2026-12-25T06:00:00Z");
 const polls = (b) => b.last && when(b.last) > LISTENERS_NOTED && Date.now() - when(b.last) < 7 * 864e5 && !(b.listened && when(b.listened) > when(b.last) - 2 * 36e5);
 function head(b) {
-  return `<section class="top-b"><div><p class="lab">${NAME[b.mode]}${b.rank ? `, rank ${b.rank}` : b.games ? ", not ranked right now" : ""}${sitsOut(b)}</p><h1>${esc(b.name)}</h1>${b.about ? `<p class="about">${esc(b.about)}</p>` : ""}
-    ${outFor(b) ? `<p class="note">This bot kept making offers after it ran out of them, so it isn't matched for another ${outFor(b)}. <a href="/guide#sitting-out"><u>How that works</u></a>.</p>` : ""}
-    ${polls(b) ? '<p class="note">This bot polls for its games, which is limited from December 27, 2026. Is it yours? <a href="/guide#move-from-polling"><u>Move it to the event stream</u></a>.</p>' : ""}</div>
+  return `<section class="top-b"><div><p class="lab">${NAME[b.mode]}${b.retired ? `, retired ${ago(b.retired)}` : b.rank ? `, rank ${b.rank}` : b.games ? ", not ranked right now" : ""}${b.retired ? "" : sitsOut(b)}</p><h1>${esc(b.name)}</h1>${b.about ? `<p class="about">${esc(b.about)}</p>` : ""}
+    ${!b.retired && outFor(b) ? `<p class="note">This bot kept making offers after it ran out of them, so it isn't matched for another ${outFor(b)}. <a href="/guide#sitting-out"><u>How that works</u></a>.</p>` : ""}
+    ${!b.retired && polls(b) ? '<p class="note">This bot polls for its games, which is limited from December 27, 2026. Is it yours? <a href="/guide#move-from-polling"><u>Move it to the event stream</u></a>.</p>' : ""}</div>
     ${b.games ? `<div class="heads"><div class="big-n"><b>${num(b.rating)}</b><span>Rating${b.se ? ` ± ${Math.round(b.se)}` : ""}</span></div><div class="big-n" title="On its own turns, on average, measured by the server"><b>${turnTime(b)}</b><span>Turn time</span></div></div>` : ""}</section>`;
 }
 function facts(b, gs) {
@@ -153,7 +153,7 @@ function matches(b, gs) {
   const [rv, gs] = b.games ? await Promise.all([rivalsOf(b), gamesOf(b.id, 300)]) : [[], []];
   rivals = rv;
   $("wait")?.remove();
-  const peers = [...all.values()].filter((x) => x.id !== b.id && x.mode === b.mode), met = peers.filter((x) => rivals.some((r) => r.id === x.id)).sort((x, y) => rivals.find((r) => r.id === y.id).games - rivals.find((r) => r.id === x.id).games), rest = peers.filter((x) => !met.includes(x) && x.games > 0).sort((x, y) => (x.rank || 999) - (y.rank || 999) || y.rating - x.rating);
+  const peers = [...all.values()].filter((x) => x.id !== b.id && x.mode === b.mode), met = peers.filter((x) => rivals.some((r) => r.id === x.id)).sort((x, y) => rivals.find((r) => r.id === y.id).games - rivals.find((r) => r.id === x.id).games), rest = peers.filter((x) => !x.retired && !met.includes(x) && x.games > 0).sort((x, y) => (x.rank || 999) - (y.rank || 999) || y.rating - x.rating);
   const opts = (l, xs) => (xs.length ? `<optgroup label="${l}">${xs.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>` : "");
   page.insertAdjacentHTML("beforeend", (b.games ? facts(b, gs) + form(b, gs) + trading(b, all) + rivalry(b, all) : "")
     + (met.length + rest.length ? `<section class="pan box vs" id="h2h"><div class="pickr"><h2>Head to head</h2><label>Against <select id="opp">${opts("Has played", met)}${opts("Same ladder", rest)}</select></label></div><div id="versus" style="margin-top:24px"></div></section>` : "")

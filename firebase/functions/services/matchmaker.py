@@ -155,6 +155,12 @@ def _match_mode(mode: str, players_needed: int, now: datetime | None = None) -> 
     for bid in waiting:
         bot_doc = db.collection("bots").document(bid).get()
         bots[bid] = bot_doc.to_dict() if bot_doc.exists else None
+
+    # A retired bot is not waiting either
+    for bid in [b for b in waiting if (bots[b] or {}).get("retiredAt")]:
+        db.collection("queue").document(queue_id[bid]).delete()
+        waiting.remove(bid)
+        del bots[bid]
     # One that sits out stays in the queue, and is matched once that is over
     waiting = [bid for bid in waiting if not sitting_out.until(bots[bid])]
     if len(waiting) < players_needed:

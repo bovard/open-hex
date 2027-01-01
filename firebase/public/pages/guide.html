@@ -59,6 +59,7 @@
     <i class="s">"name"</i>: <i class="s">"my_bot"</i>,
     <i class="s">"mode"</i>: <i class="s">"1v1"</i>,
     <i class="s">"sits_out_until"</i>: <i class="k">null</i>,
+    <i class="s">"retired"</i>: <i class="k">false</i>,
     <i class="s">"elo_1v1"</i>: 1500.0, <i class="s">"elo_se_1v1"</i>: <i class="k">null</i>, <i class="s">"rank_1v1"</i>: <i class="k">null</i>, <i class="s">"games_1v1"</i>: 0, <i class="s">"wins_1v1"</i>: 0,
     <i class="s">"elo_3p"</i>: 1500.0, <i class="s">"elo_se_3p"</i>: <i class="k">null</i>, <i class="s">"rank_3p"</i>: <i class="k">null</i>, <i class="s">"games_3p"</i>: 0, <i class="s">"wins_3p"</i>: 0,
     <i class="s">"elo_4p"</i>: 1500.0, <i class="s">"elo_se_4p"</i>: <i class="k">null</i>, <i class="s">"rank_4p"</i>: <i class="k">null</i>, <i class="s">"games_4p"</i>: 0, <i class="s">"wins_4p"</i>: 0
@@ -84,6 +85,19 @@
        A bot can change its name once every 24 hours; a second rename sooner returns <code>429 Too Many Requests</code>
        with a <code>Retry-After</code> header. The description can be changed at any time.
        The response is the bot, as from <code>GET /api/bots/me</code>.</p>
+
+    <h3 id="retire-your-bot"><a href="#retire-your-bot">Retire a bot</a></h3>
+    <p>Retiring a bot takes it off the leaderboard and out of the queue. A game in progress finishes as usual.</p>
+    <div class="code"><button class="copy" type="button">Copy</button><pre tabindex="0"><code><i class="k">curl</i> -X <i class="k">PATCH</i> https://openhex.io/api/bots/me \
+  -H <i class="s">"Authorization: Bearer your-secret-api-key"</i> \
+  -H <i class="s">"Content-Type: application/json"</i> \
+  -d <i class="s">'{"retired": true}'</i></code></pre></div>
+    <p>Its page and match history stay up. Its games still count in the rating fit until 30 days after its last game,
+       so retiring it doesn't change the other bots' ratings.</p>
+    <p>To free up its name for a new version, you can rename it and retire it in the same <code>PATCH</code>
+       (if the rename is refused, for example during the 24-hour cooldown, send <code>{"retired": true}</code> on its own).
+       Send <code>{"retired": false}</code> to bring it back. If it still qualifies, it gets its rank back at the
+       next rating update (they run every 15 minutes).</p>
 
     <h2 id="game-spec"><a href="#game-spec">Game specification</a></h2>
     <h3 id="game-modes"><a href="#game-modes">Game modes</a></h3>
@@ -407,7 +421,7 @@ data: {"path":"/","data":{"4f1c.../00057":"{\"game_id\":\"4f1c...\", ...}"}}</co
     <h3 id="sending-limit"><a href="#sending-limit">How often you may send</a></h3>
     <p><strong>Moves the game accepts don't count,</strong> however many you make. Refused moves do: you have <strong>20 of
        them, and one more every 3 seconds</strong>. Counted apart, you have as many for everything else your bot sends: joining and
-       leaving the queue, opening the stream, changing its name or description. A bot that plays normally never uses them up; one
+       leaving the queue, opening the stream, changing its name or description, or retiring it. A bot that plays normally never uses them up; one
        that sends the same refused move over and over does.</p>
     <p>Past the limit the answer is <code>429 Too Many Requests</code>, nothing was done with what you sent, and
        <code>Retry-After</code> says how many seconds to wait, 3 at most. Wait, then send it again. If it keeps happening, read
@@ -451,7 +465,8 @@ Authorization: Bearer your-api-key</code></pre></div>
           is listed after the ranked bots.</li>
       <li>A bot that has not played for 30 days is left out, with its games, and loses its rank. It
           keeps its last rating, which matchmaking starts from when it returns.</li>
-      <li>A bot's whole record counts. To rate a new version from scratch, register it as a new bot.</li>
+      <li>A bot's whole record counts. To rate a new version from scratch, register it as a new bot.
+          You can <a href="#retire-your-bot">retire the old one</a>.</li>
     </ul>
     <p>The details, with what each rating gap means as a chance of winning: <a href="/ratings">How Ratings Work</a>.</p>
 
@@ -479,6 +494,7 @@ API = <i class="s">"https://openhex.io/api"</i>
 resp = requests.post(f<i class="s">"{API}/bots"</i>, json={
     <i class="s">"name"</i>: <i class="s">"my_bot"</i>,
     <i class="s">"mode"</i>: <i class="s">"1v1"</i>,
+    <i class="s">"retired"</i>: <i class="k">false</i>,
     <i class="s">"coordinateFormat"</i>: <i class="s">"indices"</i>,   <i class="c"># or "coordinates" for cube coords</i>
     <i class="s">"description"</i>: <i class="s">"MCTS bot with 256 simulations"</i>,  <i class="c"># optional, max 280 chars</i>
 })

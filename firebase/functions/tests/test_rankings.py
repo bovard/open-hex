@@ -308,6 +308,48 @@ class UpdateRatingsTests(unittest.TestCase):
         self.assertEqual(bots["a"]["ratedGames3p"], 30)
         self.assertEqual(summary["games"], 30)
 
+    def ladder(self):
+        return _Db({
+            "bots": {b: self.bot("1v1", 1) for b in "abcd"},
+            "head-to-head": {
+                "a__b": self.h2h("a", "b", 30, 10),
+                "b__c": self.h2h("b", "c", 30, 10),
+                "c__d": self.h2h("c", "d", 30, 10),
+            },
+        })
+
+    def test_a_retired_bot_is_rated_but_not_ranked(self):
+        db = self.ladder()
+        rankings.update_ratings(db, "1v1", now=self.NOW)
+        before = {b: dict(d) for b, d in db.data["bots"].items()}
+        self.assertEqual([before[b]["rank1v1"] for b in "abcd"], [1, 2, 3, 4])
+
+        # Stale ratings on the retired bot show that the fit still updates it
+        db.data["bots"]["b"].update(retiredAt=self.NOW.isoformat(), elo1v1=1.0, eloSe1v1=1.0,
+                                    ratedGames1v1=1)
+        summary = rankings.update_ratings(db, "1v1", now=self.NOW)
+        bots = db.data["bots"]
+        for b in "abcd":
+            for field in ("elo1v1", "eloSe1v1", "ratedGames1v1"):
+                self.assertEqual(bots[b][field], before[b][field], (b, field))
+        self.assertEqual([bots[b]["rank1v1"] for b in "abcd"], [1, None, 2, 3])
+        self.assertEqual((summary["activeBots"], summary["rankedBots"]), (4, 3))
+
+        # Back from retirement, it is ranked by the next fit
+        bots["b"]["retiredAt"] = None
+        summary = rankings.update_ratings(db, "1v1", now=self.NOW)
+        self.assertEqual([bots[b]["rank1v1"] for b in "abcd"], [1, 2, 3, 4])
+        self.assertEqual(summary["rankedBots"], 4)
+
+    def test_an_idle_retired_bot_is_left_out_like_any_other(self):
+        db = self.ladder()
+        db.data["bots"]["d"] = self.bot("1v1", 45, rank1v1=4, elo1v1=1610.0,
+                                        retiredAt=self.NOW.isoformat())
+        summary = rankings.update_ratings(db, "1v1", now=self.NOW)
+        self.assertEqual(summary["activeBots"], 3)
+        self.assertIsNone(db.data["bots"]["d"]["rank1v1"])
+        self.assertEqual(db.data["bots"]["d"]["elo1v1"], 1610.0)
+
 
 if __name__ == "__main__":
     unittest.main()

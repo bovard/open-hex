@@ -269,6 +269,70 @@ class DecisionsTest(unittest.TestCase):
 
 
 @unittest.skipIf(NODE is None, "Node.js is not installed")
+class BotPageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        script = """
+        const run = (file) => require("vm").runInThisContext(require("fs").readFileSync(file, "utf8"));
+        const noop = () => {}, elements = { theme: {}, page: { style: { setProperty: noop },
+          insertAdjacentHTML(_, html) { this.innerHTML += html; } } };
+        globalThis.window = globalThis;
+        location = { pathname: "/bots/old", search: "" };
+        document = { documentElement: { dataset: {}, addEventListener: noop }, body: { append: noop },
+          createElement: () => ({ setAttribute: noop }), getElementById: (id) => elements[id],
+          querySelectorAll: () => [], addEventListener: noop };
+        matchMedia = () => ({}); addEventListener = setInterval = noop;
+        localStorage = { getItem: () => "closed" };
+        run(process.argv[1]); run(process.argv[2]);
+        Date.now = () => Date.parse("2027-01-02T12:00:00Z");
+        const retiredAt = "2027-01-01T12:00:00Z";
+        let fields;
+        setPage = noop;
+        query = async (from, { select, where }) => {
+          if (from === "head-to-head" && where[0][0] === "bot1Id") return [{ bot2Id: "met", totalGames: 1 }];
+          if (from !== "bots") return [];
+          fields = select;
+          return [{ id: "old", retiredAt, rank1v1: 1 }, { id: "met", retiredAt }, { id: "unseen", retiredAt },
+                  { id: "playing", rank1v1: 2 }, { id: "new", games1v1: 0 }]
+            .map((b) => ({ name: b.id, games1v1: 5, sitsOutUntil: "2027-01-02T12:30:00Z", lastGameAt: retiredAt, ...b }));
+        };
+        (async () => {
+          await run(process.argv[3]);
+          const all = await Bots.all(), ids = (bots) => bots.map((b) => b.id);
+          const card = await hints.find((h) => h.sel.includes("[data-bot]")).fn({ dataset: { bot: "old" }, closest: noop });
+          console.log(JSON.stringify({ fields, old: all.get("old"), playing: all.get("playing"),
+            top: ids((await Bots.top("1v1")).bots), full: ids((await ladderOf("1v1")).full),
+            page: page.innerHTML, active: head(all.get("playing")), card }));
+        })();
+        """
+        out = subprocess.run([NODE, "-e", script, *(str(PUBLIC / "js" / f) for f in ("ui.js", "ladder.js", "bot.js"))],
+                             capture_output=True, text=True, timeout=60)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        cls.bots = json.loads(out.stdout)
+
+    def test_retired_bots_are_known_but_off_the_ladder(self):
+        self.assertIn("retiredAt", self.bots["fields"])
+        self.assertEqual(self.bots["old"]["retired"], "2027-01-01T12:00:00Z")
+        self.assertIsNone(self.bots["playing"]["retired"])
+        self.assertEqual(self.bots["top"], ["playing"])
+        self.assertEqual(self.bots["full"], ["playing", "new"])
+
+    def test_retirement_on_the_page_and_hover_card(self):
+        self.assertIn("1v1, retired yesterday", self.bots["page"])
+        self.assertNotIn("polls for its games", self.bots["page"])
+        self.assertIn("polls for its games", self.bots["active"])
+        for notice in ("Sitting out,", "kept making offers"):
+            self.assertNotIn(notice, self.bots["page"])
+            self.assertIn(notice, self.bots["active"])
+        self.assertIn("Retired, 1v1", self.bots["card"])
+
+    def test_only_retired_opponents_already_played_are_offered(self):
+        self.assertIn('<optgroup label="Has played"><option value="met">met</option></optgroup>', self.bots["page"])
+        self.assertIn('<optgroup label="Same ladder"><option value="playing">playing</option></optgroup>', self.bots["page"])
+
+
+@unittest.skipIf(NODE is None, "Node.js is not installed")
 class PageScriptsTest(unittest.TestCase):
     def test_no_page_declares_a_name_twice(self):
         """A page's scripts share one scope, where a second function of the same
