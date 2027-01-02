@@ -23,7 +23,8 @@ from itertools import combinations
 
 LEAST_EXTRA = 1           # bots wanted beyond one table, so it isn't the same table again
 MOST_MINUTES = 25.0       # a table's worth of bots waits for others no longer than this
-MET_COST = 50.0           # rating points that a meeting just now counts for, for each pair
+MET_COST = 15.0           # rating points that a meeting just now counts for, for each pair: more gives
+                          # more variety and wider tables (at 50, as wide as before rounds)
 MET_HALF_LIFE = 240.0     # minutes that halve it
 SETTLED_SE = 50.0         # about a settled bot's rating standard error
 NEW_SE = 250.0            # about a new bot's
