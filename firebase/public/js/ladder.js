@@ -6,6 +6,12 @@ async function ladderOf(m) {
   const t = await Bots.top(m), rest = [...(await Bots.all()).values()].filter((b) => b.mode === m && !t.bots.includes(b));
   return { ...t, full: [...t.bots, ...rest.sort((a, b) => !!b.games - !!a.games || b.rating - a.rating)] };
 }
+// Each bot's place among the bots listed (best first), from 1st: a map from bot to place. Bots without a rank
+// have none, unless no bot listed has a rank: then every one that has played is placed by its rating
+function placesIn(list) {
+  const ranked = list.filter((b) => b.rank), placed = ranked.length ? ranked : list.filter((b) => b.games);
+  return new Map(placed.map((b, i) => [b, i + 1]));
+}
 function chart(t) {
   const lo = Math.floor((Math.min(...t.bots.map((b) => b.rating - (b.se || 0))) - 40) / 100) * 100, hi = Math.max(...t.bots.map((b) => b.rating + (b.se || 0))) + 12, h = (v) => (v - lo) / (hi - lo) * 100;
   let ticks = "";

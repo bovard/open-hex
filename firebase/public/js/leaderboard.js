@@ -29,18 +29,18 @@ const turnRange = (b) => (b.slowest >= 0 ? `<details class="range"><summary titl
 
 function show(t) {
   const list = t.full.filter(FILTERS.find(([k]) => k === filter)[2]), cols = [["rating", "Rating"], ["time", "Turn time"], ["wr", "Win rate"], ["games", "Games"], ["wins", "Wins"]];
-  const charted = t.bots.filter((b) => list.includes(b));
+  const places = placesIn(list), charted = t.bots.filter((b) => list.includes(b));
   const wider = filter === "recent" && t.full.some((b) => within(b, ACTIVE_DAYS * 24)) ? "month" : "all"; // where an empty list points
   let sort = "rating";
   $("panel").innerHTML = `<nav class="pills" aria-label="Which bots" style="margin-top:16px">${FILTERS.map(([k, l]) => pill(address(mode, k), k === filter, l)).join("")}</nav>
     <div class="scroll wide" tabindex="0" role="group" aria-label="The rankings; scroll sideways for more columns"><table><thead><tr class="lab"><th>Bot</th>${cols.map(([k, l]) => `<th><button data-s="${k}" aria-pressed="${k === sort}">${l}</button></th>`).join("")}<th>Joined</th><th>Last played</th></tr></thead><tbody id="rows"></tbody></table></div>
-    <p class="note">± is how far a rating could be off. Bots with fewer than 20 rated games are provisional and have no rank yet.
+    <p class="note">± is how far a rating could be off. ${filter === "all" ? "" : `Places count only the bots that played in the last ${filter === "recent" ? `${RECENT_HOURS} hours` : `${ACTIVE_DAYS} days`}. `}Bots with fewer than 20 rated games are provisional, and are placed only when no ranked bot is listed.
       Turn time is how long a bot takes over one of its own turns, all moves together, on average. The server measures it, so it includes the network and any wait for an answer that never comes. Counted since December 30, 2026. Select a time to see the bot's fastest and slowest turn. <a href="/guide#faster">Make your bot faster</a>.</p>
     ${charted.length > 1 && !t.quiet ? `<details><summary>Rating chart and uncertainty</summary>${chart({ ...t, bots: charted.slice(0, 15) })}</details>` : ""}`;
   const rows = () => {
     const q = $("find").value.trim().toLowerCase(), found = list.filter((b) => b.name.toLowerCase().includes(q));
     if (sort !== "rating") found.sort((a, b) => sorted(a, b, sort));
-    $("rows").innerHTML = found.map((b) => `<tr><td><span class="rk rk${b.rank || 0}">${b.rank || "–"}</span><a href="${botUrl(b.id)}">${esc(b.name)}</a>${!b.rank && within(b, ACTIVE_DAYS * 24) ? '<span class="prov" title="Fewer than 20 rated games, or no games with the ranked bots">provisional</span>' : ""}${sitsOut(b)}</td>
+    $("rows").innerHTML = found.map((b) => `<tr><td><span class="rk rk${places.get(b) || 0}">${places.get(b) || "–"}</span><a href="${botUrl(b.id)}">${esc(b.name)}</a>${!b.rank && within(b, ACTIVE_DAYS * 24) ? '<span class="prov" title="Fewer than 20 rated games, or no games with the ranked bots">provisional</span>' : ""}${sitsOut(b)}</td>
       <td>${b.games ? `<b>${num(b.rating)}</b>${b.se ? `<span class="pm">± ${Math.round(b.se)}</span>` : ""}` : "–"}</td><td>${turnRange(b)}</td><td>${b.games ? `${b.wr}%` : "–"}</td><td>${num(b.games)}</td><td>${num(b.wins)}</td><td class="dimt">${b.joined ? ago(b.joined) : "–"}</td><td class="dimt">${b.last ? ago(b.last) : "–"}</td></tr>`).join("")
       || `<tr><td colspan="8" class="dimt">${q ? "No bot here has that in its name." : `No bots have played in the ${filter === "recent" ? `last ${RECENT_HOURS} hours` : `last ${ACTIVE_DAYS} days`}. <a href="${address(mode, wider)}"><u>${wider === "month" ? `Show the last ${ACTIVE_DAYS} days` : "Show all bots"}</u></a>`}</td></tr>`;
   };
