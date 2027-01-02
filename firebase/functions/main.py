@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -725,11 +726,30 @@ def get_action_log(game_id):
 # Leaderboard
 # ---------------------------------------------------------------------------
 
+# Both read every bot, so each server remembers the answer. Bots ask for the
+# leaderboard over and over, and ratings change every 15 minutes
+LEADERBOARD_SECONDS = 5 * 60
+SITE_BOTS_SECONDS = 60
+_answers: dict[str, tuple[float, object]] = {}
+_answering = threading.Lock()
+
+
+def _kept(key: str, seconds: float, read):
+    """What `read` returned in the last so many seconds, or else returns now.
+    One request reads at a time; the others wait for its answer."""
+    with _answering:
+        at, answer = _answers.get(key, (None, None))
+        if at is None or time.monotonic() - at >= seconds:
+            answer = read()
+            _answers[key] = (time.monotonic(), answer)
+        return answer
+
+
 @app.route("/api/leaderboard/<mode>")
 def get_leaderboard(mode):
     """The mode's bots: ranked ones by rank, then the rest by rating. Ratings
     are refitted every 15 minutes (services/rankings.py); `computed_at` is
-    the last fit."""
+    the last fit. Up to LEADERBOARD_SECONDS old."""
     if mode not in MODES:
         return jsonify({"detail": "Invalid mode"}), 404
 
@@ -737,9 +757,14 @@ def get_leaderboard(mode):
     db = _get_db()
     elo_key, rank_key = f"elo{mode}", f"rank{mode}"
 
-    docs = [(doc.id, doc.to_dict()) for doc in db.collection("bots").where("mode", "==", mode).stream()]
-    docs.sort(key=lambda kv: (kv[1].get(rank_key) is None, kv[1].get(rank_key) or 0,
-                              -kv[1].get(elo_key, INITIAL_ELO), kv[0]))
+    def read():
+        docs = [(doc.id, doc.to_dict()) for doc in db.collection("bots").where("mode", "==", mode).stream()]
+        docs.sort(key=lambda kv: (kv[1].get(rank_key) is None, kv[1].get(rank_key) or 0,
+                                  -kv[1].get(elo_key, INITIAL_ELO), kv[0]))
+        run = db.collection("ratings").document(mode).get()
+        return docs, run.to_dict().get("computedAt") if run.exists else None
+
+    docs, computed_at = _kept(f"leaderboard {mode}", LEADERBOARD_SECONDS, read)
 
     entries = []
     for bot_id, d in docs[:limit_val]:
@@ -754,9 +779,26 @@ def get_leaderboard(mode):
             "last_game_at": d.get("lastGameAt"),
         })
 
-    run = db.collection("ratings").document(mode).get()
-    return jsonify({"mode": mode, "computed_at": run.to_dict().get("computedAt") if run.exists else None,
-                    "entries": entries})
+    return jsonify({"mode": mode, "computed_at": computed_at, "entries": entries})
+
+
+# What the website shows of a bot; the rest of its document stays here
+SITE_BOT_FIELDS = ["name", "mode", "description", "lastGameAt", "listenedAt", "createdAt", "sitsOutUntil",
+                   *(f"{field}{mode}" for mode in MODES for field in (
+                       "trading", "elo", "eloSe", "rank", "games", "wins", "turnMs", "turns", "turnMinMs", "turnMaxMs"))]
+
+
+@app.route("/api/site/bots")
+def get_site_bots():
+    """Every bot, for the website's pages (js/ui.js): read once a minute,
+    however many people look."""
+    def read():
+        return [{"id": doc.id, **{k: v for k, v in doc.to_dict().items() if k in SITE_BOT_FIELDS}}
+                for doc in _get_db().collection("bots").select(SITE_BOT_FIELDS).stream()]
+
+    resp = jsonify(_kept("site bots", SITE_BOTS_SECONDS, read))
+    resp.headers["Cache-Control"] = f"public, max-age={SITE_BOTS_SECONDS}"
+    return resp
 
 
 # ---------------------------------------------------------------------------

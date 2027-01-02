@@ -4,6 +4,7 @@
     "rewrites": [
       { "source": "/api/games/*/replay", "function": "site" },
       { "source": "/api/stats", "function": "site" },
+      { "source": "/api/site/**", "function": "site" },
       {
         "source": "/api/**",
         "function": "api"

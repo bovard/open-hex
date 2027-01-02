@@ -191,6 +191,7 @@ class UpdateBotTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.main._known_keys.clear()
+        self.main._answers.clear()
         self.client = self.main.app.test_client()
 
     def register(self, name, mode="1v1", **extra):
@@ -359,6 +360,61 @@ class UpdateBotTest(unittest.TestCase):
         self.register("mine")
         self.assertEqual(self.client.patch("/api/bots/me", json={"name": "new"}).status_code, 401)
         self.assertEqual(self.patch("not-a-key", {"name": "new"}).status_code, 401)
+
+
+@unittest.skipUnless(flask, "needs Flask")
+class ReadsOfEveryBotTest(unittest.TestCase):
+    """The leaderboard and the website's list of bots are remembered for a while."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.main = _import_main()
+
+    def setUp(self):
+        self.db = _FakeDb()
+        self.clock = 1000.0
+        self.main._answers.clear()
+        self.client = self.main.app.test_client()
+        for patch in (mock.patch.object(self.main, "_get_db", return_value=self.db),
+                      mock.patch.object(self.main.time, "monotonic", lambda: self.clock)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.bot("a", 1600.0, rank=1)
+
+    def bot(self, bot_id, elo, rank=None):
+        self.db.collection("bots").document(bot_id).set(
+            {"name": bot_id, "mode": "4p", "elo4p": elo, "rank4p": rank, "apiKeyHash": "secret", "games4p": 3})
+
+    def names(self, path):
+        body = self.client.get(path).get_json()
+        return [b["name"] for b in (body["entries"] if isinstance(body, dict) else body)]
+
+    def test_kept_and_then_read_again(self):
+        for path, seconds in (("/api/leaderboard/4p", self.main.LEADERBOARD_SECONDS),
+                              ("/api/site/bots", self.main.SITE_BOTS_SECONDS)):
+            self.db.data["bots"].pop("b", None)
+            self.assertEqual(self.names(path), ["a"])
+            self.bot("b", 1500.0)
+            self.clock += seconds - 1
+            self.assertEqual(self.names(path), ["a"])
+            self.clock += 1
+            self.assertEqual(self.names(path), ["a", "b"])
+
+    def test_each_mode_and_limit_gets_its_own_answer(self):
+        self.bot("b", 1500.0)
+        self.assertEqual(self.names("/api/leaderboard/4p?limit=1"), ["a"])
+        self.assertEqual(self.names("/api/leaderboard/4p"), ["a", "b"])
+        self.assertEqual(self.names("/api/leaderboard/1v1"), [])
+
+    def test_a_failed_read_is_not_kept(self):
+        with mock.patch.object(self.main, "_get_db", side_effect=RuntimeError):
+            self.assertEqual(self.client.get("/api/site/bots").status_code, 500)
+        self.assertEqual(self.names("/api/site/bots"), ["a"])
+
+    def test_the_site_gets_only_what_it_shows(self):
+        r = self.client.get("/api/site/bots")
+        self.assertEqual(r.get_json(), [{"id": "a", "name": "a", "mode": "4p", "elo4p": 1600.0, "rank4p": 1, "games4p": 3}])
+        self.assertEqual(r.headers["Cache-Control"], "public, max-age=60")
 
 
 if __name__ == "__main__":

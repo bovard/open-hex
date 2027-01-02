@@ -837,10 +837,20 @@ function drawLive() {
   const others = liveGames.filter((g) => g.id !== match.info?.id);
   $("livelist").innerHTML = others.length ? `<h2 class="lab">${match.info?.live ? "Also live" : "Live now"}</h2>${others.map((g) => `<a href="${gameUrl(g.id)}" data-live="${esc(g.id)}"><i></i><b>${g.players.map((p) => esc(p.name)).join(" v ")}</b><span>${esc(NAME[g.mode] || g.mode)}</span></a>`).join("")}` : "";
 }
+// Opens a live match. The list of them has no boards, so this asks for the match whole; it may have ended meanwhile
+let opening = null;
+async function openLive(id) {
+  if (opening === id) return;
+  opening = id;
+  const g = await gameDoc(id).catch(() => null), still = opening === id && (!chosen || chosen === id);
+  if (opening === id) opening = null;
+  if (!still) return;
+  if (g?.status === "active") match.live(id, g); else await match.replay(id).catch(fail);
+}
 async function pick() {
   if (!OWN_PAGE && !chosen) {
     if (liveGames.length) {
-      if (!match.info?.live || match.state.winner || !liveGames.some((g) => g.id === match.info.id)) match.live(liveGames[0].id, liveGames[0]);
+      if (!match.info?.live || match.state.winner || !liveGames.some((g) => g.id === match.info.id)) await openLive(liveGames[0].id);
     } else if (recentGames.length && (!match.info || match.info.live || match.state.winner)) {
       await match.replay(recentGames[0].id).catch(fail);
     }
@@ -856,8 +866,7 @@ async function ended() {
 async function watch(id) {
   clearTimeout(waiting);
   chosen = id;
-  const g = liveGames.find((x) => x.id === id);
-  if (g) match.live(id, g); else await match.replay(id).catch(fail);
+  await openLive(id);
   drawLive();
 }
 // On the home page a live match opens in place; anywhere else, or in a new tab, it is a link like any other
@@ -878,27 +887,29 @@ document.addEventListener("click", (e) => {
 document.addEventListener("finished", () => {
   if (OWN_PAGE) return;
   clearTimeout(waiting);
-  if (!chosen) waiting = setTimeout(async () => { await recent(24).catch(() => {}); pick(); }, 12000);
+  if (!chosen) waiting = setTimeout(async () => { await Promise.all([recent(24), look()].map((p) => p.catch(() => {}))); pick(); }, 12000);
 });
 const fresh = (g) => Date.now() - when(g.createdAt) < 3 * 36e5;
-// A match's own page only links to the others, so now and then is enough
+const look = async () => { liveGames = (await activeGames()).filter(fresh).slice(0, 4); };
+// Which matches are live: asked now and then, and only by a page somebody can see. Following them all would read each of their moves
+let asking = null;
 async function others() {
-  if (!document.hidden) await activeGames().then((gs) => { liveGames = gs.filter(fresh).slice(0, 4); drawLive(); }, () => {});
-  setTimeout(others, 30000);
-}
-// The home page plays them, so it follows them whole: a match starts there from its board
-if (OWN_PAGE) others();
-else db.collection("games").where("status", "==", "active").limit(4).onSnapshot((snap) => {
+  clearTimeout(asking);
   const ids = () => liveGames.map((g) => g.id).join(), before = ids();
-  liveGames = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((g) => g.boardJson && fresh(g))
-    .sort((a, b) => when(b.createdAt) - when(a.createdAt));
-  if (ids() === before && match.info) return;
-  // A match that just ended finishes on screen before the page moves on
-  if (match.info?.live && !liveGames.some((g) => g.id === match.info.id)) {
-    if (!match.state.winner) { clearTimeout(waiting); waiting = setTimeout(ended, 30000); }
-    drawLive();
-  } else pick();
-}, fail);
+  await look().then(() => {
+    if (OWN_PAGE) return drawLive();
+    if (ids() === before && match.info) return;
+    // A match that just ended finishes on screen before the page moves on
+    if (match.info?.live && !liveGames.some((g) => g.id === match.info.id)) {
+      if (!match.state.winner) { clearTimeout(waiting); waiting = setTimeout(ended, 30000); }
+      drawLive();
+    } else pick();
+  }).catch(OWN_PAGE ? () => {} : fail);
+  clearTimeout(asking);
+  asking = setTimeout(() => { if (!document.hidden) others(); }, 30000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) others(); });
+others();
 
 /* A match's own page: its replay, or the match itself until it ends */
 async function start() {
@@ -909,20 +920,18 @@ async function start() {
     if (e.live) follow(); else document.dispatchEvent(new CustomEvent("nomatch", { detail: e }));
   }
 }
-// The match's own document says when it ends: the list of live matches is short and may not have it
-function follow() {
-  const lost = (e) => {
-    if (match.info) { match.lost = true; match.status(); return; }
-    stop();
-    document.dispatchEvent(new CustomEvent("nomatch", { detail: e }));
-  };
-  const stop = db.collection("games").doc(chosen).onSnapshot((d) => {
-    const g = d.data();
-    if (!g) return lost(new Error("No answer")); // offline: it was there a moment ago
-    if (g.status === "active") { if (!match.info) match.live(d.id, g); return; }
-    stop();
-    if (match.info) over(g.status === "aborted"); else start();
-  }, lost);
+// The match's own document says when it ends: asked when its winning move comes, and now and then, as a match can end without one
+async function follow() {
+  let g = null;
+  try { g = await gameDoc(chosen); } catch (e) { return document.dispatchEvent(new CustomEvent("nomatch", { detail: e })); }
+  if (g?.status !== "active") return start();
+  match.live(chosen, g);
+  for (let asked = Date.now(); g.status === "active"; await wait(1000)) {
+    if (match.events.at(-1)?.type !== "gameWon" && (document.hidden || Date.now() - asked < 30000)) continue;
+    asked = Date.now();
+    g = await gameDoc(chosen).catch(() => null) || g;
+  }
+  over(g.status === "aborted");
 }
 // Its last moves arrive just after it is marked finished, and whoever is following sees them out before the replay takes over
 async function over(aborted) {
