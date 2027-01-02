@@ -19,13 +19,13 @@ const FEW = 15;
 const lately = (t) => t.full.filter((b) => within(b, RECENT_HOURS));
 // The top of those, all of them, or every bot whose name matches, however long ago it played. Bots without a rank come last
 function rows(t) {
-  const q = $("find").value.trim().toLowerCase(), active = lately(t), top = active.slice(0, FEW), rated = top.filter((b) => b.games).map((b) => b.rating), lo = Math.min(...rated) - 60, hi = Math.max(...rated);
+  const q = $("find").value.trim().toLowerCase(), active = lately(t), places = placesIn(active), top = active.slice(0, FEW), rated = top.filter((b) => b.games).map((b) => b.rating), lo = Math.min(...rated) - 60, hi = Math.max(...rated);
   const list = q ? t.full.filter((b) => b.name.toLowerCase().includes(q)) : every ? active : top;
   const by = (x, y) => (sort === "rating" ? 0 : sorted(x, y, sort)) || t.full.indexOf(x) - t.full.indexOf(y);
   $("more").hidden = !!q || active.length <= top.length;
   $("more").innerHTML = every ? "Show the top 15" : `Show all ${active.length} active bots ${chev}`;
   return [...list].sort(by).map((b) => {
-    const r = t.quiet ? t.bots.indexOf(b) + 1 || null : b.rank;
+    const r = places.get(b);
     return `<tr><td><span class="rk rk${r || 0}">${r || "–"}</span><a href="${botUrl(b.id)}">${esc(b.name)}</a></td>${b.games ? `<td><div class="cell"><b>${num(b.rating)}</b><div class="mt"><i style="width:${rated.length ? Math.min(100, Math.max(0, (b.rating - lo) / (hi - lo) * 100)) : 0}%"></i></div></div></td><td>${turnTime(b)}</td><td>${b.wr}%</td>` : '<td class="dimt">–</td>'.repeat(3)}<td>${num(b.games)}</td><td class="dimt">${b.last ? ago(b.last) : "–"}</td></tr>`;
   }).join("") || `<tr><td colspan="6" class="dimt" style="text-align:left">${q ? `No ${NAME[t.mode]} bot has that in its name.` : `No bots have played in the last ${RECENT_HOURS} hours. <a href="/leaderboard/${t.mode}/${t.quiet ? "all" : "month"}"><u>${t.quiet ? "Show all bots" : `Show the last ${ACTIVE_DAYS} days`}</u></a>`}</td></tr>`;
 }
@@ -34,7 +34,7 @@ function ladder() {
   $("tabs").innerHTML = all.map((x, i) => `<button role="tab" id="tab${i}" tabindex="${i === shown ? 0 : -1}" aria-controls="panel" aria-selected="${i === shown}" data-k="${i}">${seats(x.mode)}${NAME[x.mode]}</button>`).join("");
   $("panel").setAttribute("aria-labelledby", `tab${shown}`);
   $("panel").style.setProperty("--k", `var(${HUE[t.mode]})`);
-  $("panel").innerHTML = t.bots.length ? `<p class="note" style="margin:12px 0 20px">Bots that played in the last ${RECENT_HOURS} hours.${t.quiet ? ` All-time ratings: no ranked games in ${ACTIVE_DAYS} days.` : ""}</p>
+  $("panel").innerHTML = t.bots.length ? `<p class="note" style="margin:12px 0 20px">Bots that played in the last ${RECENT_HOURS} hours, placed among themselves.${t.quiet ? ` All-time ratings: no ranked games in ${ACTIVE_DAYS} days.` : ""}</p>
     <div class="scroll wide" tabindex="0" role="group" aria-label="The rankings; scroll sideways for more columns"><table><thead><tr class="lab"><th>Bot</th>${head("rating", "Rating")}${head("time", "Turn time")}${head("wr", "Win rate")}${head("games", "Games")}<th>Last played</th></tr></thead><tbody id="rows"></tbody></table></div><p class="note">Turn time is how long a bot takes over one of its own turns, on average, measured by the server. It includes the network.</p><div class="onward"><button class="more" id="more"></button><a class="more" href="/leaderboard/${t.mode}">Full standings ${chev}</a></div>${charted.length > 1 ? `<details><summary>Rating chart and uncertainty</summary>${chart({ ...t, bots: charted })}</details>` : ""}` : '<p class="none">No games on this ladder yet.</p>';
   if (t.bots.length) $("rows").innerHTML = rows(t);
 }
