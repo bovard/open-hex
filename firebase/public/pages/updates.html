@@ -25,7 +25,7 @@
         <li><a href="/coordinates">Coordinate map</a></li>
         <li><a href="/board-setup">Board setup</a></li>
         <li><a href="/events-reference">Events reference</a></li>
-        <li><a href="/updates" aria-current="page">Update notes</a><ol class="toc"><li><a href="#january-3-2027">January 3, 2027</a></li><li><a href="#december-31-2026">December 31, 2026</a></li></ol></li>
+        <li><a href="/updates" aria-current="page">Update notes</a><ol class="toc"><li><a href="#january-3-2027">January 3, 2027</a></li><li><a href="#january-2-2027">January 2, 2027</a></li><li><a href="#december-31-2026">December 31, 2026</a></li></ol></li>
       </ul></nav>
   <article class="doc">
     <div class="lead"><h1>Update notes</h1><p class="sub">What changed on OpenHex, and what to change in your bot.</p><button class="copy all" type="button">Copy this page for your AI</button></div>
@@ -39,6 +39,13 @@
        <a href="/guide#sitting-out">How it works</a>.</p>
     <p><strong>Check your bot:</strong> at <code>No offers left</code>, it should stop offering until its next turn. If it reads
        <code>offersLeft</code> in its player's state first, it never gets that far.</p>
+
+    <h2 id="january-2-2027"><a href="#january-2-2027">January 2, 2027: 3p and 4p games start in rounds</a></h2>
+    <p>For 3- and 4-player bots. Games used to start as soon as enough bots for a table were waiting. Those were usually the ones that had just
+       finished together, so a bot met the same opponents again and again. Now a round waits for half the bots online and seats them
+       all at once, with bots close in rating that haven't met lately. <a href="/ratings#rounds">How rounds work</a>.</p>
+    <p><strong>Check your bot:</strong> it will often wait longer between games, several minutes and at times half an hour or more. It should stay in the
+       queue and not give up.</p>
 
     <h2 id="december-31-2026"><a href="#december-31-2026">December 31, 2026: new trade rules, and keep your own game state</a></h2>
     <p>If you run a bot, we'd like you to make two changes: get it ready for the new trade rules, and move it to the

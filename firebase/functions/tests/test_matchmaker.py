@@ -1,15 +1,8 @@
-"""The matchmaker picks a seed for each game, then seats the closest-rated
-table around it.
-
-The seed is the waiting bot with the highest seed priority: points for an
-uncertain rating, for time since its last game, for time since it last
-seeded, and for a rating near the top of the leaderboard; a bot idle for 30
-minutes seeds first. The rest of the table are the waiting bots that make
-the table of the smallest rating spread with the seed, whatever their own
-priority. (Before, the seed was the bot with the highest standard error
-times time queued: the top bot seeded 1% of tables and the two widest-rated
-bots about 90%. Before that, bots were seated in queue order, which shared
-games evenly but put bots of any rating at one table.)
+"""The matchmaker. In 1v1 it picks a seed for each game, the waiting bot with
+the highest seed priority, and seats the nearest-rated bot opposite it. In 3p
+and 4p games start in rounds (services/draft.py): once half the bots that are
+there wait, and more than one table of them, all are seated at the tables that
+are best together.
 The Firebase and Google Cloud packages are stood in for, so no project or
 credentials are needed. Run from the repository root:
     python3 -m unittest discover -s firebase/functions/tests -t firebase/functions
@@ -18,11 +11,14 @@ credentials are needed. Run from the repository root:
 from __future__ import annotations
 
 import importlib
+import random
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
+from itertools import combinations
 from unittest import mock
 
+from services import draft
 from tests.test_bots_api import _FakeDb, _stub_modules
 
 
@@ -43,8 +39,8 @@ def _import_matchmaker():
                 sys.modules[n] = m
 
 
-# The live 4p ratings when the queue-order matchmaker was replaced
-LIVE_4P = {"nn-b": 1684.5, "nn": 1660.1, "l12": 1574.6, "ppo": 1454.4, "l13": 1381.3, "catanrl": 1218.9}
+# Ratings from the live ladder
+LIVE = {"nn-b": 1684.5, "nn": 1660.1, "l12": 1574.6, "ppo": 1454.4, "l13": 1381.3, "catanrl": 1218.9}
 
 
 class MatchmakerCase(unittest.TestCase):
@@ -135,25 +131,16 @@ class SeedPriority(unittest.TestCase):
 
 class TheSeed(MatchmakerCase):
     def test_the_top_rated_seeds_when_all_else_is_equal(self):
-        self.bots("4p", LIVE_4P)
-        self.join("4p", *LIVE_4P)
-        self.match("4p", jitter=False)
-        self.assertEqual(self.tables, [["nn-b", "ppo", "l12", "nn"]])
-        self.assertEqual(self.queued(), ["l13", "catanrl"])
+        self.bots("1v1", LIVE)
+        self.join("1v1", *LIVE)
+        self.match("1v1", jitter=False)
+        self.assertEqual(self.tables[0], ["nn-b", "nn"])
 
     def test_a_new_bot_seeds_first(self):
-        self.bots("4p", dict(LIVE_4P, new=1350.0), se={"new": None})
-        self.join("4p", *LIVE_4P, "new")
-        self.match("4p", jitter=False)
-        self.assertEqual(self.tables, [["new", "l13", "ppo", "l12"]])
-
-    def test_a_bot_that_has_not_seeded_for_a_while_gets_its_own_table(self):
-        # Every bot but the lowest rated has just seeded a game
-        seeded = {b: {"lastSeededAt": self.ago(0)} for b in LIVE_4P if b != "catanrl"}
-        self.bots("4p", LIVE_4P, **seeded)
-        self.join("4p", *LIVE_4P)
-        self.match("4p", jitter=False)
-        self.assertEqual(self.tables, [["catanrl", "l13", "ppo", "l12"]])
+        self.bots("1v1", dict(LIVE, new=1350.0), se={"new": None})
+        self.join("1v1", *LIVE, "new")
+        self.match("1v1", jitter=False)
+        self.assertEqual(self.tables[0], ["new", "l13"])
 
     def test_idle_time_counts_from_its_last_game(self):
         self.bots("1v1", {"a": 1500, "b": 1500}, b={"lastGameAt": self.ago(20)})
@@ -174,10 +161,10 @@ class TheSeed(MatchmakerCase):
         self.assertEqual(self.tables, [["a", "b"]])
 
     def test_a_bot_idle_thirty_minutes_seeds_first(self):
-        self.bots("4p", dict(LIVE_4P, new=1350.0), se={"new": None},
+        self.bots("1v1", dict(LIVE, new=1350.0), se={"new": None},
                   catanrl={"lastGameAt": self.ago(31)})
-        self.join("4p", *LIVE_4P, "new")
-        self.match("4p", jitter=False)
+        self.join("1v1", *LIVE, "new")
+        self.match("1v1", jitter=False)
         self.assertEqual(self.tables[0][0], "catanrl")
 
     def test_the_top_is_the_leaderboards_rank_1_waiting_or_not(self):
@@ -197,81 +184,176 @@ class TheSeed(MatchmakerCase):
         self.assertEqual(self.tables, [["b", "a"]])
 
     def test_the_seed_is_recorded(self):
-        self.bots("4p", LIVE_4P)
-        self.join("4p", *LIVE_4P)
-        self.match("4p", jitter=False)
-        self.assertEqual(self.bot("nn-b")["lastSeededAt"], self.now.isoformat())
-        self.assertEqual([b for b in LIVE_4P if "lastSeededAt" in self.bot(b)], ["nn-b"])
+        self.bots("1v1", {"a": 1600, "b": 1500})
+        self.join("1v1", "a", "b")
+        self.match("1v1", jitter=False)
+        self.assertEqual(self.bot("a")["lastSeededAt"], self.now.isoformat())
+        self.assertNotIn("lastSeededAt", self.bot("b"))
 
 
-class ClosestTable(MatchmakerCase):
-    def test_a_low_rated_bot_is_kept_out_of_a_strong_table(self):
-        self.bots("4p", dict(LIVE_4P, low=900.0))
-        self.join("4p", "low", *LIVE_4P)
-        self.match("4p", jitter=False)
-        self.assertEqual(self.tables, [["nn-b", "ppo", "l12", "nn"]])
+class WhenARoundStarts(unittest.TestCase):
+    def starts(self, waiting, there, minutes=1.0, seats=4, returning=0):
+        return draft.starts([minutes] * waiting, there - waiting - returning, returning, seats)
 
-    def test_the_table_ignores_the_others_priority(self):
-        # l13 has waited 29 minutes, but nn-b seeds and l13 is not among the
-        # closest to it
-        self.bots("4p", LIVE_4P, l13={"lastGameAt": self.ago(29)})
-        self.join("4p", *LIVE_4P)
-        self.match("4p", jitter=False)
-        self.assertEqual(self.tables, [["nn-b", "ppo", "l12", "nn"]])
+    def test_at_half_the_bots(self):
+        self.assertFalse(self.starts(9, 20))
+        self.assertTrue(self.starts(10, 20))
+        self.assertFalse(self.starts(10, 21))
 
-    def test_tables_until_too_few_wait(self):
+    def test_with_eight_the_four_of_one_table_wait_for_the_other(self):
+        self.assertFalse(self.starts(4, 8))
+        # The first one back does not start it: the other three are on their way
+        self.assertFalse(self.starts(5, 8, returning=3))
+        self.assertTrue(self.starts(8, 8))
+
+    def test_four_play_if_they_are_all_there_are(self):
+        self.assertTrue(self.starts(4, 4))
+        self.assertFalse(self.starts(4, 5))
+        self.assertFalse(self.starts(3, 3))
+
+    def test_three_seats(self):
+        self.assertTrue(self.starts(3, 3, seats=3))
+        self.assertFalse(self.starts(3, 6, seats=3))
+        self.assertTrue(self.starts(4, 6, seats=3))
+
+    def test_a_table_of_bots_never_waits_longer_than_this(self):
+        for there in range(4, 60):
+            self.assertTrue(self.starts(4, there, draft.MOST_MINUTES), there)
+        # One that was left over has waited longer, which is no reason by itself
+        self.assertFalse(draft.starts([40.0, 1.0, 1.0, 1.0], 4, 0, 4))
+
+
+class WhoSitsWithWhom(unittest.TestCase):
+    def bot(self, i, rating=1500.0, se=50.0, missed=0, waited=1.0):
+        return {"id": i, "rating": rating, "se": se, "missed": missed, "waited": waited}
+
+    def ids(self, tables):
+        return sorted(sorted(b["id"] for b in t) for t in tables)
+
+    def seat(self, bots, met=None, seed=1):
+        return draft.seat(bots, 4, lambda t: draft.table_cost(t, met or {}), random.Random(seed))
+
+    def test_left_over_are_first_next_time_then_new_bots(self):
+        bots = [self.bot("a", waited=9), self.bot("b"), self.bot("new", se=246.0), self.bot("missed", missed=1),
+                self.bot("c", waited=5)]
+        play, left = draft.who_plays(bots, 4)
+        self.assertEqual([b["id"] for b in play], ["missed", "new", "a", "c"])
+        self.assertEqual([b["id"] for b in left], ["b"])
+
+    def test_by_rating_when_nobody_has_met(self):
+        bots = [self.bot(f"{i:02}", 900 + 50 * i) for i in range(12)]
+        self.assertEqual(self.ids(self.seat(bots)), [[f"{i:02}" for i in range(k, k + 4)] for k in (0, 4, 8)])
+
+    def test_not_the_same_tables_again(self):
+        bots = [self.bot(c, 1500) for c in "abcdefgh"]
+        met = draft.meetings([(15, list("abcd")), (15, list("efgh"))])
+        self.assertEqual({len(set(t) & set("abcd")) for t in self.ids(self.seat(bots, met))}, {2})
+
+    def test_four_good_tables_beat_a_perfect_one_and_three_poor_ones(self):
+        cost = lambda spread: draft.table_cost([self.bot(1, 1500), self.bot(2, 1500 + spread)], {})  # noqa: E731
+        self.assertLess(4 * cost(200), cost(0) + 3 * cost(250))
+
+    def test_meetings_fade(self):
+        met = draft.meetings([(0, ["a", "b"]), (draft.MET_HALF_LIFE, ["a", "b", "c"])])
+        self.assertAlmostEqual(met[frozenset("ab")], 1.5)
+        self.assertAlmostEqual(met[frozenset("bc")], 0.5)
+
+    def test_a_new_bot_gets_the_closer_table(self):
+        table = lambda se: draft.table_cost([self.bot(1, 1500, se), self.bot(2, 1700)], {})  # noqa: E731
+        self.assertGreater(table(246.0), 1.9 * table(50.0))
+
+    def test_as_good_as_trying_every_seating(self):
+        rng = random.Random(7)
+
+        def least(bots, met):
+            if not bots:
+                return 0.0
+            return min(draft.table_cost([bots[0], *t], met) + least([b for b in bots[1:] if b not in t], met)
+                       for t in combinations(bots[1:], 3))
+        for _ in range(4):
+            bots = [self.bot(i, rng.gauss(1500, 230)) for i in range(12)]
+            met = draft.meetings([(rng.random() * 300, rng.sample(range(12), 4)) for _ in range(9)])
+            got = sum(draft.table_cost(t, met) for t in self.seat(bots, met))
+            self.assertLessEqual(got, least(bots, met) * 1.01 + 1e-9)
+
+
+class Rounds(MatchmakerCase):
+    def play(self, table, minutes_ago=0, game="g", status="active"):
+        self.db.collection("games").document(game).set(
+            {"mode": "4p", "status": status, "playerBotIds": list(table), "createdAt": self.ago(minutes_ago)})
+
+    def test_everyone_is_seated_but_the_left_over(self):
         self.bots("4p", {f"b{i}": 1500 + 10 * i for i in range(9)})
         self.join("4p", *(f"b{i}" for i in range(9)))
         self.assertEqual(len(self.match("4p")), 2)
-        self.assertEqual(len(self.queued()), 1)
-        self.assertEqual(sorted(sum(self.tables, []) + self.queued()), sorted(f"b{i}" for i in range(9)))
+        (left,) = self.queued()
+        self.assertEqual(sorted(sum(self.tables, [left])), [f"b{i}" for i in range(9)])
+        self.assertEqual(self.db.data["queue"][f"{left}_4p"]["missed"], 1)
+
+    def test_the_left_over_is_in_the_next_round(self):
+        bots = {c: 1500 for c in "abcde"}
+        self.bots("4p", bots)
+        self.join("4p", *bots)
+        before = None
+        for _ in range(6):
+            self.match("4p")
+            (left,) = self.queued()
+            self.assertNotEqual(left, before)
+            before = left
+            self.wait(900)
+            self.join("4p", *(b for b in bots if b != left))
+
+    def test_eight_bots_wait_for_the_second_table_and_mix(self):
+        self.bots("4p", {c: 1500 for c in "abcdefgh"})
+        self.play("abcd", 15, "g1", "completed")
+        self.play("efgh", 15, "g2")
+        self.join("4p", *"abcd")
+        self.assertEqual(self.match("4p"), [])
+        self.play("efgh", 16, "g2", "completed")
+        for b in "efgh":
+            self.bot(b)["lastGameAt"] = self.ago(0)
+        self.join("4p", "e")
+        self.assertEqual(self.match("4p"), [])
+        self.join("4p", *"fgh")
+        self.assertEqual(len(self.match("4p")), 2)
+        self.assertEqual({len(set(t) & set("abcd")) for t in self.tables}, {2})
+
+    def test_the_first_back_wait_for_those_that_have_just_finished(self):
+        self.bots("4p", {c: 1500 for c in "abcdefgh"}, **{c: {"lastGameAt": self.ago(1)} for c in "efgh"})
+        self.join("4p", *"abcd")
+        self.assertEqual(self.match("4p"), [])
+        self.wait(120)   # they went away
+        self.assertEqual(len(self.match("4p")), 1)
+
+    def test_a_game_that_never_ends_does_not_hold_everyone_up(self):
+        self.bots("4p", {c: 1500 for c in "abcdefgh"})
+        self.play("efgh", 600)
+        self.join("4p", *"abcd")
+        self.assertEqual(self.match("4p"), [])
+        self.wait(60 * draft.MOST_MINUTES)
+        self.assertEqual(len(self.match("4p")), 1)
+
+    def test_games_of_other_modes_hold_nothing_up(self):
+        self.bots("4p", {c: 1500 for c in "abcd"})
+        self.bots("1v1", {"x": 1500, "y": 1500}, x={"lastGameAt": self.ago(0)})
+        self.db.collection("games").document("d").set({"mode": "1v1", "status": "active", "playerBotIds": ["x", "y"]})
+        self.join("4p", *"abcd")
+        self.assertEqual(len(self.match("4p")), 1)
+
+    def test_a_bot_that_sits_out_is_neither_seated_nor_waited_for(self):
+        self.bots("4p", {c: 1500 for c in "abcde"})
+        until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        self.bot("e").update(sitsOutUntil=until, lastGameAt=self.ago(0))
+        self.join("4p", *"abcde")
+        self.match("4p")
+        self.assertEqual([sorted(t) for t in self.tables], [list("abcd")])
+        self.assertEqual(self.queued(), ["e"])
 
     def test_too_few_queued(self):
         self.bots("3p", {"a": 1500, "b": 1500})
         self.join("3p", "a", "b")
         self.assertEqual(self.match("3p"), [])
         self.assertEqual(self.queued(), ["a", "b"])
-
-
-class Rotation(MatchmakerCase):
-    def rotate(self, ratings, rounds, se=None):
-        """Each round a table is seated, plays for ten minutes and queues again
-        thirty seconds after it ends; returns the tables and each bot's longest
-        run of rounds sat out."""
-        self.bots("4p", ratings, se=se)
-        self.join("4p", *ratings)
-        tables, sat_out, longest = [], dict.fromkeys(ratings, 0), dict.fromkeys(ratings, 0)
-        for _ in range(rounds):
-            self.tables.clear()
-            self.assertEqual(len(self.match("4p")), 1)
-            (table,) = self.tables
-            tables.append(table)
-            for bot in ratings:
-                sat_out[bot] = 0 if bot in table else sat_out[bot] + 1
-                longest[bot] = max(longest[bot], sat_out[bot])
-            self.wait(600)
-            for bot in table:
-                self.bot(bot)["lastGameAt"] = self.now.isoformat()
-            self.wait(30)
-            self.join("4p", *table)
-        return tables, longest
-
-    def test_six_bots_in_rotation(self):
-        rounds = 300
-        tables, longest = self.rotate(LIVE_4P, rounds)
-        played = {b: sum(b in t for t in tables) for b in LIVE_4P}
-        seeded = {b: sum(t[0] == b for t in tables) for b in LIVE_4P}
-        # Every bot seeds. Nobody sits out more than four rounds: three to
-        # pass the 30-minute guard, and one more when another bot past it
-        # seeds first and its table leaves this one out. The top and bottom
-        # bots never meet, the top bot plays more than the bottom one, and the
-        # tables are closer than in queue order (350 on average).
-        self.assertTrue(all(seeded.values()), seeded)
-        self.assertLessEqual(max(longest.values()), 4, longest)
-        self.assertFalse([t for t in tables if "nn-b" in t and "catanrl" in t])
-        self.assertGreater(played["nn-b"], played["catanrl"])
-        spread = sum(max(LIVE_4P[b] for b in t) - min(LIVE_4P[b] for b in t) for t in tables)
-        self.assertLess(spread / rounds, 300)
 
 
 class StaleEntries(MatchmakerCase):

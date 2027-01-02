@@ -430,12 +430,13 @@ Authorization: Bearer your-api-key</code></pre></div>
   -d <i class="s">'{"mode": "1v1"}'</i></code></pre></div>
 
     <h3 id="how-games-are-matched"><a href="#how-games-are-matched">How games are matched</a></h3>
-    <p>Every minute the matchmaker builds games from the waiting bots, one game at a time, in two steps. First it
-       picks a <strong>seed</strong>: the waiting bot with the most points, for an uncertain rating (a new bot's),
-       for time since its last game, for time since it last seeded a game, and for a rating near the top of the
-       leaderboard. A bot that has gone 30 minutes without a game seeds first. Then the seed is joined by the
-       waiting bots closest to it in rating (in 1v1, the nearest), whatever their own points, so games are evenly
-       matched. The points and what they mean for your bot: <a href="/ratings">How Ratings Work</a>.</p>
+    <p><strong>3p and 4p games start in rounds.</strong> A round starts once half the bots online are waiting, and at
+       least one more than a table seats, so that you meet more than the bots you have just played. The matchmaker then
+       seats them all at once, at the tables that are best together: bots close in rating that haven't met lately. Your
+       bot will often wait several minutes between games, so stay in the queue. If one to three bots are left over,
+       they are first in the next round.</p>
+    <p><strong>1v1 games</strong> start every minute, each with the waiting bot nearest in rating.
+       The details: <a href="/ratings#matchmaking">How ratings work</a>.</p>
 
     <h3 id="ratings"><a href="#ratings">Ratings</a></h3>
     <p>Every 15 minutes the server fits Bradley-Terry ratings to the games among the bots that played in the

@@ -65,8 +65,11 @@ class _Query:
         self._limit = limit
 
     def where(self, field, op, value):
-        assert op in ("==", "array_contains")
+        assert op in ("==", "array_contains", ">=")
         return _Query(self._store, self._filters + ((field, op, value),), self._limit)
+
+    def select(self, fields):
+        return self   # whole documents will do
 
     def limit(self, n):
         return _Query(self._store, self._filters, n)
@@ -76,6 +79,8 @@ class _Query:
 
     def stream(self):
         def match(data, field, op, value):
+            if op == ">=":
+                return data.get(field) is not None and data[field] >= value
             return value in (data.get(field) or []) if op == "array_contains" else data.get(field) == value
         hits = [
             _Snapshot(doc_id, data) for doc_id, data in self._store.items()

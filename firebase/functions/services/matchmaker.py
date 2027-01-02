@@ -1,13 +1,14 @@
 """Matchmaking — queue management and game creation (Firestore-backed).
 
-A pass builds a mode's games one at a time, in two steps:
+3p and 4p games start in rounds (`_match_round`): once enough bots wait, all of
+them are seated together (services/draft.py). 1v1 has too few bots for that, and
+a pass builds its games one at a time, in two steps:
 
 1. Pick the seed: the waiting bot with the highest seed priority
    (`seed_priority`). The priority decides only which bot a game is built
    around.
-2. Fill its table: the waiting bots that make the table of the smallest
-   rating spread with the seed (`_closest_run`), whatever their own priority.
-   In 1v1 that is the bot nearest the seed's rating.
+2. Seat the waiting bot nearest the seed's rating opposite it, whatever its own
+   priority.
 
 The seed is recorded on its bot document (`lastSeededAt`), and the pass goes
 on until too few bots are left waiting.
@@ -16,12 +17,12 @@ on until too few bots are left waiting.
 from __future__ import annotations
 
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from firebase_admin import firestore
 
 import config as cfg
-from services import sitting_out
+from services import draft, sitting_out
 from services.game_manager import create_game
 from services.rankings import PRIOR_SE
 
@@ -34,10 +35,13 @@ SEED_MINUTES_CAP = 180.0       # never seeded counts as this
 TOP_POINTS = 10.0              # at the top of the leaderboard
 TOP_HALVING = 400.0            # rating points below the top that halve them
 GUARD_MINUTES = 30.0           # a bot this long without a game seeds first
-# Randomness added to 1v1 ratings when the seed's opponent is chosen, so the
-# same bots are not always paired. (A 3p or 4p table changes with its seed; the
-# randomness there could slip the top bot into the bottom bots' table.)
+# Randomness added to ratings when the seed's opponent is chosen, so the same
+# bots are not always paired
 RATING_JITTER = 50.0
+# How long a round waits for a 3p or 4p bot whose game has ended to join the queue
+BACK_MINUTES = 2.0
+# How far back a round looks for who has met whom
+MET_HOURS = 12
 
 
 def _get_db():
@@ -91,27 +95,13 @@ def seed_priority(se: float, idle_minutes: float, seed_minutes: float | None,
     return (0, uncertainty + idle + unseeded + top)
 
 
-def _closest_run(seed: str, others: list[str], size: int, rating: dict) -> list[str]:
-    """The size - 1 of `others` that make the table with `seed` of the
-    smallest rating spread: a run of bots adjacent in rating that holds the
-    seed. (Its nearest bots, taken one by one, could reach both ways and seat
-    the top and bottom of the ratings together.)"""
-    ranked = sorted([seed] + others, key=lambda b: rating[b])
-    i = ranked.index(seed)
-    runs = [ranked[j:j + size] for j in range(max(0, i - size + 1), min(i, len(ranked) - size) + 1)]
-    best = min(runs, key=lambda run: rating[run[-1]] - rating[run[0]])
-    return [b for b in best if b != seed]
-
-
 def _match_mode(mode: str, players_needed: int, now: datetime | None = None) -> list[str]:
     """Match players for a given mode (see the module docstring). Returns
     created game IDs.
 
-    Uncertain bots seed sooner, so their ratings settle; bots near the top of
-    the leaderboard seed more often, so the strongest tables are played most;
-    no bot goes much more than GUARD_MINUTES without a game. Bots in the
-    middle of the ratings fit most tables and play more than those at either
-    end, which play mostly the games they seed."""
+    In 1v1 uncertain bots seed sooner, so their ratings settle; bots near the
+    top of the leaderboard seed more often; no bot goes much more than
+    GUARD_MINUTES without a game. In 3p and 4p every bot plays about as often."""
     db = _get_db()
     now = now or datetime.now(timezone.utc)
     elo_key = f"elo{mode}"
@@ -129,27 +119,26 @@ def _match_mode(mode: str, players_needed: int, now: datetime | None = None) -> 
 
     # A bot already in an active game (one it has left does not count) is not
     # waiting: drop its stale queue entry
+    active = (d.to_dict() for d in db.collection("games").where("status", "==", "active")
+              .select(["mode", "playerBotIds", "leftBotIds"]).get())
+    playing = {bid: g.get("mode") for g in active for bid in g["playerBotIds"]
+               if bid not in (g.get("leftBotIds") or [])}
     waiting = []
     queue_id = {}
     joined_at = {}
+    missed = {}
     for qdoc in queue_docs:
         entry = qdoc.to_dict()
         bid = entry["botId"]
         if bid in queue_id:
             continue
-        active = [
-            g for g in db.collection("games")
-            .where("status", "==", "active")
-            .where("playerBotIds", "array_contains", bid)
-            .get()
-            if bid not in (g.to_dict().get("leftBotIds") or [])
-        ]
-        if active:
+        if bid in playing:
             db.collection("queue").document(qdoc.id).delete()
         else:
             waiting.append(bid)
             queue_id[bid] = qdoc.id
             joined_at[bid] = entry.get("joinedAt")
+            missed[bid] = entry.get("missed", 0)
 
     bots = {}
     for bid in waiting:
@@ -160,6 +149,12 @@ def _match_mode(mode: str, players_needed: int, now: datetime | None = None) -> 
     if len(waiting) < players_needed:
         return []
     rating = {bid: (bots[bid] or {}).get(elo_key) or 1500.0 for bid in waiting}
+
+    if mode != "1v1":
+        return _match_round(db, mode, players_needed, now, [
+            {"id": bid, "rating": rating[bid], "se": (bots[bid] or {}).get(f"eloSe{mode}") or PRIOR_SE,
+             "missed": missed[bid], "waited": _minutes_since(joined_at[bid], now) or 0.0} for bid in waiting],
+            {bid for bid, m in playing.items() if m == mode}, queue_id)
 
     # The top of the leaderboard: the rank 1 bot's rating (the best waiting
     # rating while no bot is ranked)
@@ -177,10 +172,9 @@ def _match_mode(mode: str, players_needed: int, now: datetime | None = None) -> 
             seed_minutes=_minutes_since(d.get("lastSeededAt"), now),
             top_gap=top - rating[bid])
 
-    # 1v1 opponents are chosen with some randomness in the ratings, and not
-    # the bot the seed just played (and that just played it) if another waits
-    if mode == "1v1":
-        rating = {bid: r + random.gauss(0, RATING_JITTER) for bid, r in rating.items()}
+    # Opponents are chosen with some randomness in the ratings, and not the
+    # bot the seed just played (and that just played it) if another waits
+    rating = {bid: r + random.gauss(0, RATING_JITTER) for bid, r in rating.items()}
     last_opp = {bid: (d or {}).get("lastOpponentId") for bid, d in bots.items()}
 
     game_ids = []
@@ -188,10 +182,10 @@ def _match_mode(mode: str, players_needed: int, now: datetime | None = None) -> 
         # max() keeps the first of equals: on a tie, the longest in the queue
         seed = max(waiting, key=lambda b: priority[b])
         others = [b for b in waiting if b != seed]
-        if mode == "1v1" and len(others) > 1:
+        if len(others) > 1:
             others = [b for b in others
                       if not (last_opp.get(seed) == b and last_opp.get(b) == seed)]
-        group = [seed] + _closest_run(seed, others, players_needed, rating)
+        group = [seed, min(others, key=lambda b: abs(rating[b] - rating[seed]))]
 
         game_ids.append(create_game(mode, group))
         if bots[seed] is not None:
@@ -200,4 +194,34 @@ def _match_mode(mode: str, players_needed: int, now: datetime | None = None) -> 
             db.collection("queue").document(queue_id[bid]).delete()
         waiting = [b for b in waiting if b not in group]
 
+    return game_ids
+
+
+def _match_round(db, mode: str, seats: int, now: datetime, waiting: list[dict],
+                 playing: set[str], queue_id: dict[str, str]) -> list[str]:
+    """Start a round of 3p or 4p games if it is time for one (services/draft.py).
+    `waiting` are its bots as `draft.who_plays` takes them."""
+    just_ended = (now - timedelta(minutes=BACK_MINUTES)).isoformat()
+    waits = {b["id"] for b in waiting}
+    returning = [d.id for d in db.collection("bots").where("lastGameAt", ">=", just_ended).get()
+                 if d.to_dict().get("mode") == mode and d.id not in waits | playing
+                 and not sitting_out.until(d.to_dict())]
+    if not draft.starts([b["waited"] for b in waiting], len(playing), len(returning), seats):
+        return []
+
+    since = (now - timedelta(hours=MET_HOURS)).isoformat()
+    games = [d.to_dict() for d in db.collection("games").where("createdAt", ">=", since)
+             .select(["mode", "playerBotIds", "createdAt"]).get()]
+    met = draft.meetings([(_minutes_since(g["createdAt"], now) or 0.0, g["playerBotIds"])
+                          for g in games if g["mode"] == mode])
+    play, left_over = draft.who_plays(waiting, seats)
+    tables = draft.seat(play, seats, lambda table: draft.table_cost(table, met))
+
+    game_ids = []
+    for table in tables:
+        game_ids.append(create_game(mode, [b["id"] for b in table]))
+        for b in table:
+            db.collection("queue").document(queue_id[b["id"]]).delete()
+    for b in left_over:
+        db.collection("queue").document(queue_id[b["id"]]).update({"missed": b["missed"] + 1})
     return game_ids
