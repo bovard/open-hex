@@ -834,7 +834,7 @@ async function recent(n) {
   if (!match.info) pick();
 }
 function drawLive() {
-  const others = liveGames.filter((g) => g.id !== match.info?.id);
+  const others = liveGames.filter((g) => g.id !== match.info?.id).slice(0, 3);
   $("livelist").innerHTML = others.length ? `<h2 class="lab">${match.info?.live ? "Also live" : "Live now"}</h2>${others.map((g) => `<a href="${gameUrl(g.id)}" data-live="${esc(g.id)}"><i></i><b>${g.players.map((p) => esc(p.name)).join(" v ")}</b><span>${esc(NAME[g.mode] || g.mode)}</span></a>`).join("")}` : "";
 }
 // Opens a live match. The list of them has no boards, so this asks for the match whole; it may have ended meanwhile
@@ -859,6 +859,7 @@ async function pick() {
 }
 // A live match someone picked can stop without a winner: its replay says so. Else the page moves on
 async function ended() {
+  if (match.playing && match.events.at(-1)?.type === "gameWon" && !match.state.winner) return; // still on its way to the end, which moves the page on
   const id = chosen;
   if (id && await replayOf(id).catch(() => null) && chosen === id && match.info.live) await match.replay(id, false, true);
   await pick();
@@ -890,7 +891,7 @@ document.addEventListener("finished", () => {
   if (!chosen) waiting = setTimeout(async () => { await Promise.all([recent(24), look()].map((p) => p.catch(() => {}))); pick(); }, 12000);
 });
 const fresh = (g) => Date.now() - when(g.createdAt) < 3 * 36e5;
-const look = async () => { liveGames = (await activeGames()).filter(fresh).slice(0, 4); };
+const look = async () => { liveGames = (await activeGames()).filter(fresh); };
 // Which matches are live: asked now and then, and only by a page somebody can see. Following them all would read each of their moves
 let asking = null;
 async function others() {
