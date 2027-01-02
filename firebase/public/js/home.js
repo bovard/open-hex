@@ -4,13 +4,10 @@ document.addEventListener("recent", ({ detail: gs }) => {
 });
 recent(24).catch(broke($("recent")));
 
-/* Who holds the frontier: whoever leads each ladder being played now */
+/* Who holds the frontier: the best ranked bot on each ladder that played in the last RECENT_HOURS hours */
 function holders() {
-  const active = all.filter(t => !t.quiet && t.bots.length);
-  $("leaders").innerHTML = active.length ? '<h2 class="lab">Ladder leaders</h2>' + active.map(t => {
-    const b = t.bots[0];
-    return `<a href="${botUrl(b.id)}"><span>${NAME[t.mode]}</span><b>${esc(b.name)}</b><strong>${num(b.rating)}</strong></a>`;
-  }).join("") : "";
+  const active = all.filter((t) => !t.quiet).map((t) => ({ mode: t.mode, b: lately(t).find((b) => b.rank) })).filter((t) => t.b);
+  $("leaders").innerHTML = active.length ? `<h2 class="lab">Ladder leaders, last ${RECENT_HOURS} hours</h2>` + active.map(({ mode, b }) => `<a href="${botUrl(b.id)}"><span>${NAME[mode]}</span><b>${esc(b.name)}</b><strong>${num(b.rating)}</strong></a>`).join("") : "";
 }
 
 fetch("/api/stats").then((r) => r.json()).then((s) => { $("tally").innerHTML = `<b>${num(s.completed_games)}</b> games played by <b>${num(s.bots)}</b> bots. <b>${num(s.active_games)}</b> live now, <b>${num(s.queue)}</b> in the queue.`; }).catch(() => {});
