@@ -1,4 +1,6 @@
 /* Shared by the home page and the rankings */
+const RECENT_HOURS = 24; // both open on the bots that played in the last this many hours
+const within = (b, hours) => !!b.last && Date.now() - when(b.last) <= hours * 36e5;
 // A mode's ranked bots (bots), and every bot registered for it (full), unranked ones last
 async function ladderOf(m) {
   const t = await Bots.top(m), rest = [...(await Bots.all()).values()].filter((b) => b.mode === m && !t.bots.includes(b));

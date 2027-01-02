@@ -1,9 +1,7 @@
 /* One ladder in full, at /leaderboard/<mode>. Its bots: those that played in the last RECENT_HOURS hours,
    in the last ACTIVE_DAYS days (/month), or all of them (/all) */
-const RECENT_HOURS = 24;
 const [, , mode = "1v1", asked] = location.pathname.replace(/\/+$/, "").split("/");
 const filter = ["month", "all"].includes(asked) ? asked : "recent";
-const within = (b, hours) => !!b.last && Date.now() - when(b.last) <= hours * 36e5;
 const FILTERS = [["recent", `Last ${RECENT_HOURS} hours`, (b) => within(b, RECENT_HOURS)], ["month", `Last ${ACTIVE_DAYS} days`, (b) => within(b, ACTIVE_DAYS * 24)], ["all", "All time", () => true]];
 const address = (m, f) => `/leaderboard/${m}${f === "recent" ? "" : `/${f}`}`;
 const pill = (href, on, html) => `<a href="${href}"${on ? ' aria-current="page"' : ""}>${html}</a>`;
