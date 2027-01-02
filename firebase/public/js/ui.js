@@ -82,10 +82,15 @@ const GAME = ["players", "status", "winnerBotId", "winnerName", "createdAt", "co
 const finishedGames = (n) => query("games", { where: [["status", "IN", ["completed", "aborted"]]], order: "completedAt", limit: n, select: GAME });
 const activeGames = async (mode) => (await query("games", { where: [["status", "EQUAL", "active"], ...(mode ? [["mode", "EQUAL", mode]] : [])], select: GAME }))
   .sort((a, b) => when(b.createdAt) - when(a.createdAt));
+// One match whole, with its board
+const gameDoc = async (id) => (await db.collection("games").doc(id).get({ source: "server" })).data();
 const once = (fn) => { let p; return () => p || (p = fn().catch((e) => { p = null; throw e; })); };
 const Bots = {
   all: once(async () => {
-    const per = ["trading", "elo", "eloSe", "rank", "games", "wins", "turnMs", "turns", "turnMinMs", "turnMaxMs"], list = await query("bots", { select: ["name", "mode", "description", "lastGameAt", "listenedAt", "createdAt", "sitsOutUntil", ...MODES.flatMap((m) => per.map((k) => k + m))] });
+    // From the server, which keeps the list for a minute: reading them all here would cost a read for each bot on every page
+    const r = await fetch("/api/site/bots");
+    if (!r.ok) throw new Error(`bots ${r.status}`);
+    const list = await r.json();
     return new Map(list.map((b) => {
       const m = b.mode || "1v1", games = b[`games${m}`] || 0, wins = b[`wins${m}`] || 0;
       return [b.id, { id: b.id, name: b.name, mode: m, about: b.description || "", rating: Math.round(b[`elo${m}`] || 1500), se: b[`eloSe${m}`], rank: b[`rank${m}`] || null, games, wins, wr: games ? Math.round(wins / games * 100) : 0, time: b[`turns${m}`] ? b[`turnMs${m}`] / b[`turns${m}`] / 1000 : null, fastest: b[`turnMinMs${m}`] / 1000, slowest: b[`turnMaxMs${m}`] / 1000, last: b.lastGameAt, listened: b.listenedAt, joined: b.createdAt, out: b.sitsOutUntil, trading: b[`trading${m}`] || null }];

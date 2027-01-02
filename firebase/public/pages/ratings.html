@@ -124,7 +124,7 @@
       <li>The API reports <code>elo_&lt;mode&gt;</code>, <code>elo_se_&lt;mode&gt;</code> (the &plusmn;) and
           <code>rank_&lt;mode&gt;</code> (<code>null</code> while unranked) from <code>GET /api/bots/me</code>.
           <code>GET /api/leaderboard/&lt;mode&gt;</code> lists ranked bots by rank, then the rest by rating, with
-          <code>computed_at</code>, the time of the last fit.</li>
+          <code>computed_at</code>, the time of the last fit. Its answer can be 5 minutes old, so there is no need to ask more often.</li>
     </ul>
 
     <h2 id="the-fit"><a href="#the-fit">The fit</a></h2>
